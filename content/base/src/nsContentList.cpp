@@ -139,14 +139,21 @@ ClassNameMatch(nsIContent* aContent, PRInt32 aNamespaceID, nsIAtom* aAtom,
 }
 
 // static
-nsContentList*
+already_AddRefed<nsContentList>
 nsContentList::GetElementsByClassName(nsIDocument* aDocument,
                                       const nsAString& aClasses,
                                       nsIContent* aRootContent,
                                       PRBool aDeep)
 {
-  return new nsContentList(aDocument, ClassNameMatch, aClasses, aRootContent,
-                           aDeep);
+  nsContentList* list = new nsContentList(aDocument, ClassNameMatch, aClasses,
+                                          aRootContent, aDeep);
+  NS_ENSURE_TRUE(list, nsnull);
+
+  // Callers (and XPConnect, which releases out params) expect an owned
+  // reference, just like NS_GetContentList hands out.
+  NS_ADDREF(list);
+
+  return list;
 }
 
 nsBaseContentList::nsBaseContentList()

@@ -194,7 +194,8 @@ public:
 
   // Returns a new (uncached) live list of elements whose class attribute
   // contains all the whitespace separated class names in aClasses.
-  static nsContentList*
+  // Like NS_GetContentList, the returned list comes with an owned reference.
+  static already_AddRefed<nsContentList>
   GetElementsByClassName(nsIDocument* aDocument, const nsAString& aClasses,
                          nsIContent* aRootContent, PRBool aDeep = PR_TRUE);
 

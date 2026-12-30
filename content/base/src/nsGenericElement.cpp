@@ -1614,7 +1614,7 @@ nsGenericElement::GetElementsByClassName(const nsAString& aClassNames,
 
   nsContentList *list = nsContentList::GetElementsByClassName(GetCurrentDoc(),
                                                               aClassNames,
-                                                              this);
+                                                              this).get();
   NS_ENSURE_TRUE(list, NS_ERROR_OUT_OF_MEMORY);
 
   // transfer ref to aReturn
@@ -1634,8 +1634,10 @@ nsGenericElement::GetClassList(nsIDOMDOMTokenList** aClassList)
   nsDOMTokenList *list = new nsDOMTokenList(this, classAtom);
   NS_ENSURE_TRUE(list, NS_ERROR_OUT_OF_MEMORY);
 
-  // transfer ref to aReturn
+  // Out params are owned references: the caller (XPConnect releases them
+  // after wrapping) owns the reference we hand out here.
   *aClassList = list;
+  NS_ADDREF(*aClassList);
   return NS_OK;
 }
 

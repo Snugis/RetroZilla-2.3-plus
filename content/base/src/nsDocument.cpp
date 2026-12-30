@@ -2860,7 +2860,7 @@ nsDocument::GetElementsByClassName(const nsAString& aClassNames,
   // A null root means "the whole document", including the root element.
   nsContentList *list = nsContentList::GetElementsByClassName(this,
                                                               aClassNames,
-                                                              nsnull);
+                                                              nsnull).get();
   NS_ENSURE_TRUE(list, NS_ERROR_OUT_OF_MEMORY);
 
   // transfer ref to aReturn
@@ -2886,7 +2886,9 @@ nsDocument::GetHead(nsIDOMElement** aReturn)
       nsCOMPtr<nsIDOMElement> head = do_QueryInterface(child);
       if (!head)
         return NS_ERROR_FAILURE;
-      *aReturn = head;
+      // The COMPtr holds its own reference; hand out a second one for the
+      // caller (out params are owned references).
+      *aReturn = head.get();
       NS_ADDREF(*aReturn);
       return NS_OK;
     }
