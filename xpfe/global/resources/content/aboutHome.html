@@ -1,0 +1,56 @@
+﻿<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="utf-8">
+		<title>RetroZilla Home</title>
+		<link rel="stylesheet" type="text/css" href="chrome://global/content/aboutHome.css">
+		<!--<script src="aboutHome.js"></script>-->
+		<script src="chrome://global/content/aboutHome.js" type="application/x-javascript"></script>
+	</head>
+	<body>
+		<div id="logoContainer">
+			<img src="chrome://global/content/logo.png" id="rzLogo" alt="RetroZilla Logo">
+		</div>
+		<div id="searchContainer">
+			<!-- add input box with a keypress event for the enter key to trigger submit button -->
+			<input type="text" name="rzSearch" id="rzSearch" onkeydown = "if (event.keyCode == 13)
+              document.getElementById('rzSearchSubmit').click()">
+			<button id="rzSearchSubmit" onClick="rzSearch();">Search</button>
+		</div>
+		<div id="rzOldPCContainer">
+			<label>
+				<input type="checkbox" id="rzOldPC" onclick="setOldPCMode(this.checked);">
+				Old PC mode (Pentium II/III) - applies to pages loaded from now on
+			</label>
+		</div>
+		<div id="rzSpeed">
+			<label><input type="checkbox" id="rzNoImages" onclick="setSwitch(this.id, this.checked);"> No images</label>
+			<label><input type="checkbox" id="rzNoScript" onclick="setSwitch(this.id, this.checked);"> No JavaScript</label>
+			<label><input type="checkbox" id="rzLitePages" onclick="setSwitch(this.id, this.checked);"> Ask for light pages</label>
+			<p>
+				Light sites:
+				<a href="http://frogfind.com/">FrogFind</a> |
+				<a href="http://68k.news/">68k.news</a> |
+				<a href="https://lite.cnn.com/">CNN Lite</a> |
+				<a href="https://text.npr.org/">NPR Text</a>
+			</p>
+		</div>
+		<div id="rzFooter">
+			<p id="updateNotifier">
+				<a href="https://rn10950.github.io/RetroZillaWeb/update.html">
+					New RetroZilla Version Available
+				</a>
+			</p>
+			<p id="rzFooterText">
+				<a href="https://rn10950.github.io/RetroZillaWeb/" class="rzFooterlink">
+					RetroZilla
+				</a>
+				 - 
+				 Copyright 1998-<span id="currentYear"></span>,
+				 <a href="about:credits" class="rzFooterLink">
+					Contributors
+				 </a>
+			</p>
+		</div>
+	</body>
+</html>

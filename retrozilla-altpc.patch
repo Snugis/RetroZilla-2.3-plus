@@ -1,0 +1,503 @@
+--- a/browser/app/profile/firefox.js
++++ b/browser/app/profile/firefox.js
+@@ -49,8 +49,10 @@
+ #endif
+ 
+ // RetroZilla-Specific Preferences
+-pref("retrozilla.version", 220);
++pref("retrozilla.version", 230);
+ pref("rzHome.autofocus", true);
++pref("rzHome.updatecheck", true);
++pref("rzHome.oldpcmode", false);
+ 
+ 
+ 
+--- a/layout/style/html.css
++++ b/layout/style/html.css
+@@ -476,3 +476,13 @@
+   }
+  
+ }
++
++/* HTML5 elements unknown to Gecko 1.8 would otherwise be rendered inline */
++article, aside, details, figcaption, figure, footer, header, main, nav,
++section, summary {
++  display: block;
++}
++
++template, [hidden] {
++  display: none;
++}
+--- a/modules/libpref/src/init/all.js
++++ b/modules/libpref/src/init/all.js
+@@ -541,7 +541,7 @@
+ pref("network.http.keep-alive.timeout", 300);
+ 
+ // limit the absolute number of http connections.
+-pref("network.http.max-connections", 24);
++pref("network.http.max-connections", 30);
+ 
+ // limit the absolute number of http connections that can be established per
+ // host.  if a http proxy server is enabled, then the "server" is the proxy
+@@ -551,7 +551,7 @@
+ // if network.http.keep-alive is true, and if NOT connecting via a proxy, then
+ // a new connection will only be attempted if the number of active persistent
+ // connections to the server is less then max-persistent-connections-per-server.
+-pref("network.http.max-persistent-connections-per-server", 2);
++pref("network.http.max-persistent-connections-per-server", 6);
+ 
+ // if network.http.keep-alive is true, and if connecting via a proxy, then a
+ // new connection will only be attempted if the number of active persistent
+--- a/toolkit/content/aboutHome.css
++++ b/toolkit/content/aboutHome.css
+@@ -23,10 +23,21 @@
+ #rzSearch {
+ 	width: 70%;
+ }
++#rzOldPCContainer {
++	text-align: center;
++	margin-top: 16px;
++	font-size: small;
++}
++#rzSpeed {
++	text-align: center;
++	margin-top: 10px;
++	font-size: small;
++}
++#rzSpeed label {
++	margin: 0 8px;
++}
+ #rzFooter {
+-	position: absolute;
+-	bottom: 0px;
+-	width: 100%;
++	margin-top: 30px;
+ }
+ #rzFooterText {
+ 	text-align: center;
+--- a/toolkit/content/aboutHome.html
++++ b/toolkit/content/aboutHome.html
+@@ -17,6 +17,24 @@
+               document.getElementById('rzSearchSubmit').click()">
+ 			<button id="rzSearchSubmit" onClick="rzSearch();">Search</button>
+ 		</div>
++		<div id="rzOldPCContainer">
++			<label>
++				<input type="checkbox" id="rzOldPC" onclick="setOldPCMode(this.checked);">
++				Old PC mode (Pentium II/III) - applies to pages loaded from now on
++			</label>
++		</div>
++		<div id="rzSpeed">
++			<label><input type="checkbox" id="rzNoImages" onclick="setSwitch(this.id, this.checked);"> No images</label>
++			<label><input type="checkbox" id="rzNoScript" onclick="setSwitch(this.id, this.checked);"> No JavaScript</label>
++			<label><input type="checkbox" id="rzLitePages" onclick="setSwitch(this.id, this.checked);"> Ask for light pages</label>
++			<p>
++				Light sites:
++				<a href="http://frogfind.com/">FrogFind</a> |
++				<a href="http://68k.news/">68k.news</a> |
++				<a href="https://lite.cnn.com/">CNN Lite</a> |
++				<a href="https://text.npr.org/">NPR Text</a>
++			</p>
++		</div>
+ 		<div id="rzFooter">
+ 			<p id="updateNotifier">
+ 				<a href="https://rn10950.github.io/RetroZillaWeb/update.html">
+--- a/toolkit/content/aboutHome.js
++++ b/toolkit/content/aboutHome.js
+@@ -8,7 +8,7 @@
+ var prefs = Components.classes["@mozilla.org/preferences-service;1"].getService(Components.interfaces.nsIPrefBranch);
+ 
+ var aboutHomeAutofocus = prefs.getBoolPref("rzHome.autofocus");
+-var searchEngineURL = prefs.getCharPref("keyword.URL");
++var searchEngineURL;
+ var currentUsedVersion = prefs.getIntPref("retrozilla.version");
+ 
+ //check to see if custom search pref url exists
+@@ -16,7 +16,7 @@
+ 	.getService(Components.interfaces.nsIPrefService).getBranch("");
+ if(prefServiceBranch.getPrefType('rzHome.customsearch')){
+ 	//key exist!
+-	var searchEngineURL = prefs.getCharPref("rzHome.customsearch");
++	searchEngineURL = prefs.getCharPref("rzHome.customsearch");
+ } else {
+ 	// use DuckDuckGo Lite for now because Google does not want to play nice
+ 	searchEngineURL = "https://duckduckgo.com/lite/?q=";
+@@ -29,31 +29,80 @@
+ }
+ 
+ // update checker function
++// The version file is only read as text and never executed: this page has
++// chrome privileges, so a remote <script> would get full access to the PC.
++var VERSION_URL = "https://raw.githubusercontent.com/rn10950/RetroZilla/master/update/currentReleaseVersion.js";
++
+ function checkForUpdate() {
+-    var img = document.createElement("img");
+-    img.onload = function() {
+-        // connected
+-		
+-		// add JS file with newest version # to page
+-		var h = document.getElementsByTagName('head').item(0);
+-		var newScript = document.createElement('script');
+-		newScript.src = "https://raw.githubusercontent.com/rn10950/RetroZilla/master/update/currentReleaseVersion.js";
+-		h.appendChild(newScript);
+-		// wait for script to load
+-		setTimeout(function () {
+-			//alert(currentReleaseVersion()); // used for debug
+-			//var currentUsedVersion = 1; // used for debug
+-			if(currentUsedVersion < currentReleaseVersion()) {
+-				// used version older or equal 
+-				//alert("using older version");  // used for debug
+-				document.getElementById("updateNotifier").setAttribute("class", "showUpdate");
++	if (prefs.getPrefType("rzHome.updatecheck") && !prefs.getBoolPref("rzHome.updatecheck")) {
++		return;
++	}
++	var req = new XMLHttpRequest();
++	req.open("GET", VERSION_URL, true);
++	req.overrideMimeType("text/plain");
++	req.onload = function() {
++		if (req.status != 200) {
++			return;
++		}
++		var match = /return\s+(\d+)\s*;/.exec(req.responseText);
++		if (match && currentUsedVersion < parseInt(match[1], 10)) {
++			document.getElementById("updateNotifier").setAttribute("class", "showUpdate");
++		}
++	};
++	req.send(null);
++}
++
++// "Old PC mode": settings that save CPU time on Pentium II/III class machines
++var OLD_PC_PREFS = [
++	// [name, type, value]
++	["image.animation_mode", "Char", "once"],	// animated GIFs play only once
++	["network.prefetch-next", "Bool", false],	// no background downloads
++	["content.notify.interval", "Int", 750000],	// redraw less often while loading
++	["content.notify.backoffcount", "Int", 5],
++	["content.max.tokenizing.time", "Int", 360000]	// stay responsive while loading
++];
++
++function setOldPCMode(enabled) {
++	for (var i = 0; i < OLD_PC_PREFS.length; i++) {
++		var name = OLD_PC_PREFS[i][0];
++		var type = OLD_PC_PREFS[i][1];
++		var value = OLD_PC_PREFS[i][2];
++		if (enabled) {
++			// never overwrite something the user has set
++			if (!prefs.prefHasUserValue(name)) {
++				prefs["set" + type + "Pref"](name, value);
+ 			}
+-		}, 500);
+-    };
+-    img.onerror = function() {
+-        // not connected
+-    };
+-    img.src = "https://raw.githubusercontent.com/rn10950/RetroZilla/master/update/ping.gif";
++		} else if (prefs.prefHasUserValue(name) && prefs["get" + type + "Pref"](name) == value) {
++			prefs.clearUserPref(name);
++		}
++	}
++	prefs.setBoolPref("rzHome.oldpcmode", enabled);
++}
++
++// Speed switches: [checkbox id, pref, type, value while the box is ticked]
++var SPEED_SWITCHES = [
++	["rzNoImages", "permissions.default.image", "Int", 2],
++	["rzNoScript", "javascript.enabled", "Bool", false],
++	["rzLitePages", "general.useragent.override", "Char",
++		"Opera/9.80 (J2ME/MIDP; Opera Mini/8.0; U; en) Presto/2.12 Version/12.16"]
++];
++
++function isSwitchOn(s) {
++	return prefs.getPrefType(s[1]) != 0 && prefs["get" + s[2] + "Pref"](s[1]) == s[3];
++}
++
++function setSwitch(id, on) {
++	for (var i = 0; i < SPEED_SWITCHES.length; i++) {
++		var s = SPEED_SWITCHES[i];
++		if (s[0] != id) {
++			continue;
++		}
++		if (on) {
++			prefs["set" + s[2] + "Pref"](s[1], s[3]);
++		} else if (prefs.prefHasUserValue(s[1])) {
++			prefs.clearUserPref(s[1]);
++		}
++	}
+ }
+ 
+ // onload function (used to allow for autofocus)
+@@ -61,18 +110,22 @@
+ 	if (aboutHomeAutofocus == true) {
+ 		autoFocus();
+ 	}
+-	//alert(currentUsedVersion);
+ 	// set current year
+ 	var d = new Date();
+ 	var cYear = d.getFullYear();
+ 	document.getElementById("currentYear").innerHTML = cYear;
+-	checkForUpdate();
++	document.getElementById("rzOldPC").checked =
++		prefs.getPrefType("rzHome.oldpcmode") != 0 && prefs.getBoolPref("rzHome.oldpcmode");
++	for (var i = 0; i < SPEED_SWITCHES.length; i++) {
++		document.getElementById(SPEED_SWITCHES[i][0]).checked = isSwitchOn(SPEED_SWITCHES[i]);
++	}
++	// wait until the page is shown before using the network
++	setTimeout(checkForUpdate, 1500);
+ };
+ 
+ // function that runs when the "Search" button is clicked
+ function rzSearch() {
+ 	var searchQuery = document.getElementById("rzSearch").value;
+-	var searchURL = searchEngineURL + searchQuery;
+-	//alert("Location: " + searchURL); // for debug purposes
++	var searchURL = searchEngineURL + encodeURIComponent(searchQuery);
+ 	window.location.replace(searchURL);
+-}
+\ No newline at end of file
++}
+--- a/xpfe/bootstrap/browser-prefs.js
++++ b/xpfe/bootstrap/browser-prefs.js
+@@ -40,6 +40,8 @@
+ 
+ #expand pref("general.useragent.extra.__MOZ_APP_NAME__", "__MOZ_APP_DISPLAYNAME__/__MOZ_APP_VERSION__ SeaMonkey/1.1.19 Firefox/2.0.20");
+ pref("rzHome.autofocus", true);
++pref("rzHome.updatecheck", true);
++pref("rzHome.oldpcmode", false);
+ pref("retrozilla.version", 230);
+ 
+ // RETROZILLA SESSION RESTORE PREFERENCES
+--- a/xpfe/global/resources/content/aboutHome.css
++++ b/xpfe/global/resources/content/aboutHome.css
+@@ -23,10 +23,21 @@
+ #rzSearch {
+ 	width: 70%;
+ }
++#rzOldPCContainer {
++	text-align: center;
++	margin-top: 16px;
++	font-size: small;
++}
++#rzSpeed {
++	text-align: center;
++	margin-top: 10px;
++	font-size: small;
++}
++#rzSpeed label {
++	margin: 0 8px;
++}
+ #rzFooter {
+-	position: absolute;
+-	bottom: 0px;
+-	width: 100%;
++	margin-top: 30px;
+ }
+ #rzFooterText {
+ 	text-align: center;
+--- a/xpfe/global/resources/content/aboutHome.html
++++ b/xpfe/global/resources/content/aboutHome.html
+@@ -17,6 +17,24 @@
+               document.getElementById('rzSearchSubmit').click()">
+ 			<button id="rzSearchSubmit" onClick="rzSearch();">Search</button>
+ 		</div>
++		<div id="rzOldPCContainer">
++			<label>
++				<input type="checkbox" id="rzOldPC" onclick="setOldPCMode(this.checked);">
++				Old PC mode (Pentium II/III) - applies to pages loaded from now on
++			</label>
++		</div>
++		<div id="rzSpeed">
++			<label><input type="checkbox" id="rzNoImages" onclick="setSwitch(this.id, this.checked);"> No images</label>
++			<label><input type="checkbox" id="rzNoScript" onclick="setSwitch(this.id, this.checked);"> No JavaScript</label>
++			<label><input type="checkbox" id="rzLitePages" onclick="setSwitch(this.id, this.checked);"> Ask for light pages</label>
++			<p>
++				Light sites:
++				<a href="http://frogfind.com/">FrogFind</a> |
++				<a href="http://68k.news/">68k.news</a> |
++				<a href="https://lite.cnn.com/">CNN Lite</a> |
++				<a href="https://text.npr.org/">NPR Text</a>
++			</p>
++		</div>
+ 		<div id="rzFooter">
+ 			<p id="updateNotifier">
+ 				<a href="https://rn10950.github.io/RetroZillaWeb/update.html">
+--- a/xpfe/global/resources/content/aboutHome.js
++++ b/xpfe/global/resources/content/aboutHome.js
+@@ -8,7 +8,7 @@
+ var prefs = Components.classes["@mozilla.org/preferences-service;1"].getService(Components.interfaces.nsIPrefBranch);
+ 
+ var aboutHomeAutofocus = prefs.getBoolPref("rzHome.autofocus");
+-var searchEngineURL = prefs.getCharPref("keyword.URL");
++var searchEngineURL;
+ var currentUsedVersion = prefs.getIntPref("retrozilla.version");
+ 
+ //check to see if custom search pref url exists
+@@ -16,7 +16,7 @@
+ 	.getService(Components.interfaces.nsIPrefService).getBranch("");
+ if(prefServiceBranch.getPrefType('rzHome.customsearch')){
+ 	//key exist!
+-	var searchEngineURL = prefs.getCharPref("rzHome.customsearch");
++	searchEngineURL = prefs.getCharPref("rzHome.customsearch");
+ } else {
+ 	// use DuckDuckGo Lite for now because Google does not want to play nice
+ 	searchEngineURL = "https://duckduckgo.com/lite/?q=";
+@@ -29,31 +29,80 @@
+ }
+ 
+ // update checker function
++// The version file is only read as text and never executed: this page has
++// chrome privileges, so a remote <script> would get full access to the PC.
++var VERSION_URL = "https://raw.githubusercontent.com/rn10950/RetroZilla/master/update/currentReleaseVersion.js";
++
+ function checkForUpdate() {
+-    var img = document.createElement("img");
+-    img.onload = function() {
+-        // connected
+-		
+-		// add JS file with newest version # to page
+-		var h = document.getElementsByTagName('head').item(0);
+-		var newScript = document.createElement('script');
+-		newScript.src = "https://raw.githubusercontent.com/rn10950/RetroZilla/master/update/currentReleaseVersion.js";
+-		h.appendChild(newScript);
+-		// wait for script to load
+-		setTimeout(function () {
+-			//alert(currentReleaseVersion()); // used for debug
+-			//var currentUsedVersion = 1; // used for debug
+-			if(currentUsedVersion < currentReleaseVersion()) {
+-				// used version older or equal 
+-				//alert("using older version");  // used for debug
+-				document.getElementById("updateNotifier").setAttribute("class", "showUpdate");
++	if (prefs.getPrefType("rzHome.updatecheck") && !prefs.getBoolPref("rzHome.updatecheck")) {
++		return;
++	}
++	var req = new XMLHttpRequest();
++	req.open("GET", VERSION_URL, true);
++	req.overrideMimeType("text/plain");
++	req.onload = function() {
++		if (req.status != 200) {
++			return;
++		}
++		var match = /return\s+(\d+)\s*;/.exec(req.responseText);
++		if (match && currentUsedVersion < parseInt(match[1], 10)) {
++			document.getElementById("updateNotifier").setAttribute("class", "showUpdate");
++		}
++	};
++	req.send(null);
++}
++
++// "Old PC mode": settings that save CPU time on Pentium II/III class machines
++var OLD_PC_PREFS = [
++	// [name, type, value]
++	["image.animation_mode", "Char", "once"],	// animated GIFs play only once
++	["network.prefetch-next", "Bool", false],	// no background downloads
++	["content.notify.interval", "Int", 750000],	// redraw less often while loading
++	["content.notify.backoffcount", "Int", 5],
++	["content.max.tokenizing.time", "Int", 360000]	// stay responsive while loading
++];
++
++function setOldPCMode(enabled) {
++	for (var i = 0; i < OLD_PC_PREFS.length; i++) {
++		var name = OLD_PC_PREFS[i][0];
++		var type = OLD_PC_PREFS[i][1];
++		var value = OLD_PC_PREFS[i][2];
++		if (enabled) {
++			// never overwrite something the user has set
++			if (!prefs.prefHasUserValue(name)) {
++				prefs["set" + type + "Pref"](name, value);
+ 			}
+-		}, 500);
+-    };
+-    img.onerror = function() {
+-        // not connected
+-    };
+-    img.src = "https://raw.githubusercontent.com/rn10950/RetroZilla/master/update/ping.gif";
++		} else if (prefs.prefHasUserValue(name) && prefs["get" + type + "Pref"](name) == value) {
++			prefs.clearUserPref(name);
++		}
++	}
++	prefs.setBoolPref("rzHome.oldpcmode", enabled);
++}
++
++// Speed switches: [checkbox id, pref, type, value while the box is ticked]
++var SPEED_SWITCHES = [
++	["rzNoImages", "permissions.default.image", "Int", 2],
++	["rzNoScript", "javascript.enabled", "Bool", false],
++	["rzLitePages", "general.useragent.override", "Char",
++		"Opera/9.80 (J2ME/MIDP; Opera Mini/8.0; U; en) Presto/2.12 Version/12.16"]
++];
++
++function isSwitchOn(s) {
++	return prefs.getPrefType(s[1]) != 0 && prefs["get" + s[2] + "Pref"](s[1]) == s[3];
++}
++
++function setSwitch(id, on) {
++	for (var i = 0; i < SPEED_SWITCHES.length; i++) {
++		var s = SPEED_SWITCHES[i];
++		if (s[0] != id) {
++			continue;
++		}
++		if (on) {
++			prefs["set" + s[2] + "Pref"](s[1], s[3]);
++		} else if (prefs.prefHasUserValue(s[1])) {
++			prefs.clearUserPref(s[1]);
++		}
++	}
+ }
+ 
+ // onload function (used to allow for autofocus)
+@@ -61,18 +110,22 @@
+ 	if (aboutHomeAutofocus == true) {
+ 		autoFocus();
+ 	}
+-	//alert(currentUsedVersion);
+ 	// set current year
+ 	var d = new Date();
+ 	var cYear = d.getFullYear();
+ 	document.getElementById("currentYear").innerHTML = cYear;
+-	checkForUpdate();
++	document.getElementById("rzOldPC").checked =
++		prefs.getPrefType("rzHome.oldpcmode") != 0 && prefs.getBoolPref("rzHome.oldpcmode");
++	for (var i = 0; i < SPEED_SWITCHES.length; i++) {
++		document.getElementById(SPEED_SWITCHES[i][0]).checked = isSwitchOn(SPEED_SWITCHES[i]);
++	}
++	// wait until the page is shown before using the network
++	setTimeout(checkForUpdate, 1500);
+ };
+ 
+ // function that runs when the "Search" button is clicked
+ function rzSearch() {
+ 	var searchQuery = document.getElementById("rzSearch").value;
+-	var searchURL = searchEngineURL + searchQuery;
+-	//alert("Location: " + searchURL); // for debug purposes
++	var searchURL = searchEngineURL + encodeURIComponent(searchQuery);
+ 	window.location.replace(searchURL);
+-}
+\ No newline at end of file
++}
+--- /dev/null
++++ b/mozconfig-suite-oldpc.txt
+@@ -0,0 +1,24 @@
++#
++# RETROZILLA SUITE (SEAMONKEY).MOZCONFIG TEMPLATE
++#
++
++# Make Options
++mk_add_options MOZ_MAKE_FLAGS="-j4"
++
++# Set line below to your desired object directory
++mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sm95-oldpc
++
++# Configure Options
++ac_add_options --target=i586-pc-msvc
++ac_add_options --enable-application=suite
++# EXPERIMENTAL, not yet build-tested: speed instead of size, tuned for P6 (PII/PIII).
++# -G6 only changes instruction scheduling, the binary still runs on a Pentium.
++ac_add_options --enable-optimize="-O2 -G6"
++ac_add_options --disable-debug
++ac_add_options --disable-tests
++ac_add_options --without-system-jpg
++ac_add_options --without-system-zlib
++ac_add_options --enable-extensions=default,tasks
++ac_add_options --enable-crypto
++ac_add_options --enable-svg
++ac_add_options --enable-canvas
+\ No newline at end of file
