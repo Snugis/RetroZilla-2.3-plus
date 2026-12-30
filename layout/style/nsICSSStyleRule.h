@@ -49,6 +49,7 @@
 class nsIAtom;
 class nsCSSDeclaration;
 class nsICSSStyleSheet;
+class nsIContent;
 
 struct nsAtomList {
 public:
@@ -256,5 +257,18 @@ nsresult
 NS_NewCSSStyleRule(nsICSSStyleRule** aInstancePtrResult,
                    nsCSSSelectorList* aSelector,
                    nsCSSDeclaration* aDeclaration);
+
+class nsPresContext;
+
+/**
+ * Returns PR_TRUE if aContent matches any of the selectors in aSelectorList.
+ * aPresContext may be null (the Selectors API can be used on a document
+ * without a presentation); then state-dependent pseudo-classes (:hover,
+ * :active, :link, ...) never match.
+ */
+PRBool
+NS_SelectorListMatches(nsPresContext* aPresContext,
+                       nsIContent* aContent,
+                       nsCSSSelectorList* aSelectorList);
 
 #endif /* nsICSSStyleRule_h___ */

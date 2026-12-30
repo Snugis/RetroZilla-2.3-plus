@@ -135,6 +135,10 @@ public:
                        nsIURI*            aBaseURL,
                        nsISupportsArray** aResult);
 
+  NS_IMETHOD ParseSelectorString(const nsAString& aSelectorString,
+                                 nsIURI* aURL,
+                                 nsCSSSelectorList** aSelectorList);
+
   NS_IMETHOD ParseProperty(const nsCSSProperty aPropID,
                            const nsAString& aPropValue,
                            nsIURI* aSheetURL,
@@ -885,6 +889,57 @@ CSSParserImpl::ParseRule(const nsAString& aRule,
   }
   OUTPUT_ERROR();
   ReleaseScanner();
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+CSSParserImpl::ParseSelectorString(const nsAString& aSelectorString,
+                                   nsIURI* aURL,
+                                   nsCSSSelectorList** aSelectorList)
+{
+  NS_ENSURE_ARG_POINTER(aSelectorList);
+  *aSelectorList = nsnull;
+
+  // ParseSelectorList() expects a '{' after the selector list, so give it an
+  // empty declaration block to consume.
+  nsAutoString text;
+  text.Assign(aSelectorString);
+  text.AppendLiteral(" {}");
+
+  nsresult rv = InitScanner(text, aURL, 0, aURL);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  mSection = eCSSSection_General;
+  nsresult errorCode = NS_OK;
+
+  nsCSSSelectorList *list = nsnull;
+  PRBool success = ParseSelectorList(errorCode, list);
+
+  // ParseSelectorList() stops at (and pushes back) the '{' of our empty
+  // declaration block, so the rest of the input has to be exactly "{}".
+  if (success) {
+    if (! GetToken(errorCode, PR_TRUE) || ! mToken.IsSymbol('{')) {
+      success = PR_FALSE;
+    }
+    else if (! GetToken(errorCode, PR_TRUE) || ! mToken.IsSymbol('}')) {
+      success = PR_FALSE;
+    }
+    else if (GetToken(errorCode, PR_TRUE)) {
+      // something follows the selector (e.g. a '{' inside the string)
+      success = PR_FALSE;
+    }
+  }
+
+  ReleaseScanner();
+
+  if (!success || !list) {
+    delete list;
+    return NS_ERROR_FAILURE;
+  }
+
+  *aSelectorList = list;
   return NS_OK;
 }
 

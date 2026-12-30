@@ -67,6 +67,8 @@ class nsVoidArray;
 class nsINodeInfo;
 class nsIControllers;
 class nsIDOMNSFeatureFactory;
+struct nsCSSSelectorList;
+class nsBaseContentList;
 
 typedef unsigned long PtrBits;
 
@@ -604,6 +606,27 @@ public:
   NS_IMETHOD GetElementsByClassName(const nsAString& aClassNames,
                                     nsIDOMNodeList** aReturn);
   NS_IMETHOD GetClassList(nsIDOMDOMTokenList** aClassList);
+  NS_IMETHOD QuerySelector(const nsAString& aSelectors,
+                           nsIDOMElement** aReturn);
+  NS_IMETHOD QuerySelectorAll(const nsAString& aSelectors,
+                              nsIDOMNodeList** aReturn);
+  NS_IMETHOD Matches(const nsAString& aSelectors, PRBool* aReturn);
+
+  // Helpers for the Selectors API; also used by nsDocument.
+  // Parses aSelectors into a selector list; on failure returns
+  // NS_ERROR_DOM_SYNTAX_ERR.  The caller owns (and must delete) the list.
+  static nsresult ParseSelectorListForQuery(nsIDocument* aDoc,
+                                            const nsAString& aSelectors,
+                                            nsCSSSelectorList** aList);
+  // Returns PR_TRUE if aContent matches the parsed selector list aList.
+  static PRBool MatchesSelector(nsCSSSelectorList* aList,
+                                nsIContent* aContent);
+  // Descendants of aRoot (aRoot itself is not tested) that match aList.
+  // If aResult is null the first match is returned, otherwise all matches
+  // are appended to aResult in document order and nsnull is returned.
+  static nsIContent* CollectMatchingElements(nsIContent* aRoot,
+                                             nsCSSSelectorList* aList,
+                                             nsBaseContentList* aResult);
   NS_IMETHOD GetAttributeNS(const nsAString& aNamespaceURI,
                             const nsAString& aLocalName,
                             nsAString& aReturn);

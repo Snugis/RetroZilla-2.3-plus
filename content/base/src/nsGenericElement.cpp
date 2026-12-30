@@ -77,6 +77,8 @@
 #include "nsDOMError.h"
 #include "nsDOMString.h"
 #include "nsDOMTokenList.h"
+#include "nsICSSParser.h"
+#include "nsICSSStyleRule.h"
 #include "nsIScriptSecurityManager.h"
 #include "nsIDOMMutationEvent.h"
 #include "nsMutationEvent.h"
@@ -1638,6 +1640,163 @@ nsGenericElement::GetClassList(nsIDOMDOMTokenList** aClassList)
   // after wrapping) owns the reference we hand out here.
   *aClassList = list;
   NS_ADDREF(*aClassList);
+  return NS_OK;
+}
+
+// ---------------------------------------------------------------------
+// Selectors API (querySelector, querySelectorAll, matches)
+// ---------------------------------------------------------------------
+
+// static
+nsresult
+nsGenericElement::ParseSelectorListForQuery(nsIDocument* aDoc,
+                                            const nsAString& aSelectors,
+                                            nsCSSSelectorList** aList)
+{
+  NS_ENSURE_ARG_POINTER(aList);
+  *aList = nsnull;
+
+  nsCOMPtr<nsICSSParser> parser;
+  nsresult rv = NS_NewCSSParser(getter_AddRefs(parser));
+  if (NS_FAILED(rv) || !parser) {
+    return NS_ERROR_FAILURE;
+  }
+
+  nsIURI* baseURI = aDoc ? aDoc->GetBaseURI() : nsnull;
+
+  nsCSSSelectorList *list = nsnull;
+  rv = parser->ParseSelectorString(aSelectors, baseURI, &list);
+  if (NS_FAILED(rv) || !list) {
+    return NS_ERROR_DOM_SYNTAX_ERR;
+  }
+
+  *aList = list;
+  return NS_OK;
+}
+
+// static
+PRBool
+nsGenericElement::MatchesSelector(nsCSSSelectorList* aList,
+                                  nsIContent* aContent)
+{
+  if (!aList || !aContent) {
+    return PR_FALSE;
+  }
+
+  nsPresContext *presContext = nsnull;
+  nsIDocument *doc = aContent->GetDocument();
+  if (doc) {
+    nsIPresShell *shell = doc->GetShellAt(0);
+    if (shell) {
+      presContext = shell->GetPresContext();
+    }
+  }
+
+  return NS_SelectorListMatches(presContext, aContent, aList);
+}
+
+// static
+nsIContent*
+nsGenericElement::CollectMatchingElements(nsIContent* aRoot,
+                                          nsCSSSelectorList* aList,
+                                          nsBaseContentList* aResult)
+{
+  if (!aRoot) {
+    return nsnull;
+  }
+
+  PRUint32 i, count = aRoot->GetChildCount();
+  for (i = 0; i < count; i++) {
+    nsIContent *child = aRoot->GetChildAt(i);
+    if (!child || !child->IsContentOfType(nsIContent::eELEMENT)) {
+      continue;
+    }
+
+    if (MatchesSelector(aList, child)) {
+      if (!aResult) {
+        return child;
+      }
+      aResult->AppendElement(child);
+    }
+
+    nsIContent *match = CollectMatchingElements(child, aList, aResult);
+    if (match) {
+      return match;
+    }
+  }
+
+  return nsnull;
+}
+
+NS_IMETHODIMP
+nsGenericElement::Matches(const nsAString& aSelectors, PRBool* aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = PR_FALSE;
+
+  nsCSSSelectorList *list = nsnull;
+  nsresult rv = ParseSelectorListForQuery(GetCurrentDoc(), aSelectors, &list);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  *aReturn = MatchesSelector(list, this);
+  delete list;
+
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::QuerySelector(const nsAString& aSelectors,
+                                nsIDOMElement** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsCSSSelectorList *list = nsnull;
+  nsresult rv = ParseSelectorListForQuery(GetCurrentDoc(), aSelectors, &list);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  nsIContent *match = CollectMatchingElements(this, list, nsnull);
+  delete list;
+
+  if (match) {
+    nsCOMPtr<nsIDOMElement> element(do_QueryInterface(match));
+    NS_ENSURE_TRUE(element, NS_ERROR_FAILURE);
+    *aReturn = element.get();
+    NS_ADDREF(*aReturn);
+  }
+
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::QuerySelectorAll(const nsAString& aSelectors,
+                                   nsIDOMNodeList** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsCSSSelectorList *list = nsnull;
+  nsresult rv = ParseSelectorListForQuery(GetCurrentDoc(), aSelectors, &list);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  nsCOMPtr<nsBaseContentList> result = new nsBaseContentList();
+  if (!result) {
+    delete list;
+    return NS_ERROR_OUT_OF_MEMORY;
+  }
+
+  CollectMatchingElements(this, list, result);
+  delete list;
+
+  *aReturn = result.get();
+  NS_ADDREF(*aReturn);
+
   return NS_OK;
 }
 

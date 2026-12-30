@@ -54,7 +54,7 @@
  * @status FROZEN
  */
 
-[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a01)]
+[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a06)]
 interface nsIDOMDocument : nsIDOMNode
 {
   readonly attribute nsIDOMDocumentType         doctype;
@@ -97,4 +97,11 @@ interface nsIDOMDocument : nsIDOMNode
   // HTML 5: live list of elements whose class attribute contains all the
   // whitespace separated tokens of classNames.
   nsIDOMNodeList                getElementsByClassName(in DOMString classNames);
+
+  // Selectors API: first element in the document matching the selector list.
+  nsIDOMElement                 querySelector(in DOMString selectors);
+
+  // Selectors API: static list of elements in the document matching the
+  // selector list, in document order.
+  nsIDOMNodeList                querySelectorAll(in DOMString selectors);
 };

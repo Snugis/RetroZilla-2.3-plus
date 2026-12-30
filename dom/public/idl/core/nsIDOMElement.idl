@@ -51,7 +51,7 @@ interface nsIDOMDOMTokenList;
  * @status FROZEN
  */
 
-[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a02)]
+[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a05)]
 interface nsIDOMElement : nsIDOMNode
 {
   readonly attribute DOMString        tagName;
@@ -99,5 +99,15 @@ interface nsIDOMElement : nsIDOMNode
 
   // HTML 5: the class attribute of the element as a DOMTokenList.
   readonly attribute nsIDOMDOMTokenList classList;
+
+  // Selectors API: first descendant element matching the selector list.
+  nsIDOMElement      querySelector(in DOMString selectors);
+
+  // Selectors API: static list of descendant elements matching the selector
+  // list, in document order.
+  nsIDOMNodeList     querySelectorAll(in DOMString selectors);
+
+  // Selectors API: whether the element matches the selector list.
+  boolean            matches(in DOMString selectors);
 
 };

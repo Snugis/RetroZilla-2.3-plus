@@ -60,6 +60,7 @@
 #include "nsIMediaList.h"
 #include "nsIStyledContent.h"
 #include "nsIDocument.h"
+#include "nsIHTMLDocument.h"
 #include "nsPresContext.h"
 #include "nsIEventStateManager.h"
 #include "nsHTMLAtoms.h"
@@ -2649,7 +2650,9 @@ RuleProcessorData::RuleProcessorData(nsPresContext* aPresContext,
 {
   MOZ_COUNT_CTOR(RuleProcessorData);
 
-  NS_PRECONDITION(aPresContext, "null pointer");
+  // aPresContext may be null (e.g. for the Selectors API on a document
+  // without a presentation); then the presentation-dependent parts below
+  // (:hover, :active, link state) are simply left at their defaults.
   NS_ASSERTION(!aContent || aContent->IsContentOfType(nsIContent::eELEMENT),
                "non-element leaked into SelectorMatches");
 
@@ -2674,7 +2677,14 @@ RuleProcessorData::RuleProcessorData(nsPresContext* aPresContext,
 
   // get the compat. mode (unless it is provided)
   if(!aCompat) {
-    mCompatMode = mPresContext->CompatibilityMode();
+    if (mPresContext) {
+      mCompatMode = mPresContext->CompatibilityMode();
+    } else {
+      nsIDocument* doc = aContent ? aContent->GetDocument() : nsnull;
+      nsCOMPtr<nsIHTMLDocument> htmlDoc(do_QueryInterface(doc));
+      mCompatMode = htmlDoc ? htmlDoc->GetCompatibilityMode()
+                            : eCompatibility_FullStandards;
+    }
   } else {
     mCompatMode = *aCompat;
   }
@@ -2689,7 +2699,9 @@ RuleProcessorData::RuleProcessorData(nsPresContext* aPresContext,
     mParentContent = aContent->GetParent();
 
     // get the event state
-    mPresContext->EventStateManager()->GetContentState(aContent, mEventState);
+    if (mPresContext) {
+      mPresContext->EventStateManager()->GetContentState(aContent, mEventState);
+    }
 
     // get the styledcontent interface and the ID
     if (NS_SUCCEEDED(aContent->QueryInterface(NS_GET_IID(nsIStyledContent), (void**)&mStyledContent))) {
@@ -2715,7 +2727,7 @@ RuleProcessorData::RuleProcessorData(nsPresContext* aPresContext,
 
     // if HTML content and it has some attributes, check for an HTML link
     // NOTE: optimization: cannot be a link if no attributes (since it needs an href)
-    if (mIsHTMLContent && mHasAttributes) {
+    if (mPresContext && mIsHTMLContent && mHasAttributes) {
       // check if it is an HTML Link
       if(nsStyleUtil::IsHTMLLink(aContent, mContentTag, mPresContext, &mLinkState)) {
         mIsHTMLLink = PR_TRUE;
@@ -2724,7 +2736,7 @@ RuleProcessorData::RuleProcessorData(nsPresContext* aPresContext,
 
     // if not an HTML link, check for a simple xlink (cannot be both HTML link and xlink)
     // NOTE: optimization: cannot be an XLink if no attributes (since it needs an 
-    if(!mIsHTMLLink &&
+    if(mPresContext && !mIsHTMLLink &&
        mHasAttributes && 
        !(mIsHTMLContent || aContent->IsContentOfType(nsIContent::eXUL)) && 
        nsStyleUtil::IsSimpleXlink(aContent, mPresContext, &mLinkState)) {
@@ -3524,6 +3536,41 @@ static PRBool SelectorMatchesTree(RuleProcessorData& aPrevData,
     prevdata = data;
   }
   return PR_TRUE; // all the selectors matched.
+}
+
+// Returns true if aContent matches any of the selectors in aSelectorList.
+// aPresContext may be null (Selectors API on a document without a
+// presentation); then state-dependent pseudo-classes never match.
+PRBool
+NS_SelectorListMatches(nsPresContext* aPresContext,
+                       nsIContent* aContent,
+                       nsCSSSelectorList* aSelectorList)
+{
+  if (!aContent || !aSelectorList) {
+    return PR_FALSE;
+  }
+
+  nsCompatibility compatMode = eCompatibility_FullStandards;
+  if (aPresContext) {
+    compatMode = aPresContext->CompatibilityMode();
+  }
+
+  RuleProcessorData data(aPresContext, aContent, nsnull, &compatMode);
+
+  for (nsCSSSelectorList* list = aSelectorList; list; list = list->mNext) {
+    nsCSSSelector* selector = list->mSelectors;
+    if (!selector) {
+      continue;
+    }
+    if (SelectorMatches(data, selector, 0, nsnull, 0)) {
+      nsCSSSelector* next = selector->mNext;
+      if (!next || SelectorMatchesTree(data, next)) {
+        return PR_TRUE;
+      }
+    }
+  }
+
+  return PR_FALSE;
 }
 
 static void ContentEnumFunc(nsICSSStyleRule* aRule, nsCSSSelector* aSelector,

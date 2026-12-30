@@ -51,6 +51,7 @@ class nsICSSLoader;
 class nsICSSRule;
 class nsISupportsArray;
 class nsMediaList;
+struct nsCSSSelectorList;
 
 #define NS_ICSS_PARSER_IID    \
 { 0x94d1d921, 0xd6f6, 0x435f, \
@@ -143,6 +144,16 @@ public:
                               PRUint32 aLineNumber, // for error reporting
                               PRBool aHandleAlphaColors,
                               nscolor* aColor) = 0;
+
+  /**
+   * Parse aSelectorString as a selector list (used by the Selectors API:
+   * querySelector, querySelectorAll, matches).  On success *aSelectorList
+   * is the parsed list, which the caller owns and has to delete.
+   * Returns a failure code if the string is not a valid selector list.
+   */
+  NS_IMETHOD ParseSelectorString(const nsAString& aSelectorString,
+                                 nsIURI* aURL,
+                                 nsCSSSelectorList** aSelectorList) = 0;
 };
 
 // IID for the nsICSSParser_MOZILLA_1_8_BRANCH interface

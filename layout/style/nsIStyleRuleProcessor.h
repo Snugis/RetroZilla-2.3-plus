@@ -67,10 +67,17 @@ struct RuleProcessorData {
   ~RuleProcessorData();
 
   void* operator new(size_t sz, nsPresContext* aContext) CPP_THROW_NEW {
+    if (!aContext) {
+      return ::operator new(sz);
+    }
     return aContext->AllocateFromShell(sz);
   }
   void Destroy(nsPresContext* aContext) {
     this->~RuleProcessorData();
+    if (!aContext) {
+      ::operator delete(this);
+      return;
+    }
     aContext->FreeToShell(sizeof(RuleProcessorData), this);
   };
 

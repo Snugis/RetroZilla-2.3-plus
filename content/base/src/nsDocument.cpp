@@ -50,6 +50,7 @@
 #include "nsIPrivateDOMEvent.h"
 #include "nsIEventStateManager.h"
 #include "nsContentList.h"
+#include "nsICSSStyleRule.h"
 #include "nsIObserver.h"
 #include "nsIBaseWindow.h"
 #include "nsIDocShell.h"
@@ -2893,6 +2894,76 @@ nsDocument::GetHead(nsIDOMElement** aReturn)
       return NS_OK;
     }
   }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsDocument::QuerySelector(const nsAString& aSelectors,
+                          nsIDOMElement** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsCSSSelectorList *list = nsnull;
+  nsresult rv = nsGenericElement::ParseSelectorListForQuery(this, aSelectors,
+                                                            &list);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  nsIContent *root = GetRootContent();
+  nsIContent *match = nsnull;
+  if (root) {
+    if (nsGenericElement::MatchesSelector(list, root)) {
+      match = root;
+    } else {
+      match = nsGenericElement::CollectMatchingElements(root, list, nsnull);
+    }
+  }
+  delete list;
+
+  if (match) {
+    nsCOMPtr<nsIDOMElement> element(do_QueryInterface(match));
+    NS_ENSURE_TRUE(element, NS_ERROR_FAILURE);
+    *aReturn = element.get();
+    NS_ADDREF(*aReturn);
+  }
+
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsDocument::QuerySelectorAll(const nsAString& aSelectors,
+                             nsIDOMNodeList** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsCSSSelectorList *list = nsnull;
+  nsresult rv = nsGenericElement::ParseSelectorListForQuery(this, aSelectors,
+                                                            &list);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  nsCOMPtr<nsBaseContentList> result = new nsBaseContentList();
+  if (!result) {
+    delete list;
+    return NS_ERROR_OUT_OF_MEMORY;
+  }
+
+  nsIContent *root = GetRootContent();
+  if (root) {
+    if (nsGenericElement::MatchesSelector(list, root)) {
+      result->AppendElement(root);
+    }
+    nsGenericElement::CollectMatchingElements(root, list, result);
+  }
+  delete list;
+
+  *aReturn = result.get();
+  NS_ADDREF(*aReturn);
+
   return NS_OK;
 }
 

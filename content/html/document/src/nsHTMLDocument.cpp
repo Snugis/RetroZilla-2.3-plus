@@ -1473,6 +1473,20 @@ nsHTMLDocument::GetElementsByClassName(const nsAString& aClassNames,
 }
 
 NS_IMETHODIMP
+nsHTMLDocument::QuerySelector(const nsAString& aSelectors,
+                              nsIDOMElement** aReturn)
+{
+  return nsDocument::QuerySelector(aSelectors, aReturn);
+}
+
+NS_IMETHODIMP
+nsHTMLDocument::QuerySelectorAll(const nsAString& aSelectors,
+                                 nsIDOMNodeList** aReturn)
+{
+  return nsDocument::QuerySelectorAll(aSelectors, aReturn);
+}
+
+NS_IMETHODIMP
 nsHTMLDocument::GetBaseURI(nsAString &aURI)
 {
   aURI.Truncate();
