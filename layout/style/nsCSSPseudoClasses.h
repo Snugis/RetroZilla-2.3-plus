@@ -39,6 +39,7 @@
 #define nsCSSPseudoClasses_h___
 
 #include "nsIAtom.h"
+#include "nsString.h"
 
 // Empty class derived from nsIAtom so that function signatures can
 // require an atom from this atom list.
@@ -50,6 +51,19 @@ public:
   static void AddRefAtoms();
 
   static PRBool IsPseudoClass(nsIAtom *aAtom);
+
+  // True for the :nth-* pseudo-classes, which take an An+B argument.
+  static PRBool IsNthPseudoClass(nsIAtom *aAtom);
+
+  // Parses an An+B expression ("odd", "even", "3", "n", "-n", "2n+1",
+  // "-2n-1", "n-1", "2n - 1", ...), the syntax of the argument to the
+  // :nth-* pseudo-classes.  Returns PR_FALSE on a syntax error.
+  static PRBool ParseNth(const nsAString& aString, PRInt32& aA, PRInt32& aB);
+
+  // Serializes the An+B expression given by aA and aB back into the
+  // canonical text form ("2n+1", "-n+3", "5", ...).
+  static void ToNthString(PRInt32 aA, PRInt32 aB, nsAString& aResult);
+
 
 #define CSS_PSEUDO_CLASS(_name, _value) static nsICSSPseudoClass* _name;
 #include "nsCSSPseudoClassList.h"

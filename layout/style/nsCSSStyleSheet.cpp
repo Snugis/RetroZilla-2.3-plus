@@ -2917,6 +2917,54 @@ static PRBool AttrMatchesValue(const nsAttrSelector* aAttrSelector,
   }
 }
 
+// Matches the :nth-child()/:nth-of-type() family.  aFromEnd selects the
+// ":nth-last-*" variants (counting from the last sibling), aOfType restricts
+// the counting to siblings that have the same tag and namespace.
+static PRBool MatchNth(nsIContent* aParent, nsIContent* aContent,
+                       PRBool aOfType, PRBool aFromEnd,
+                       PRInt32 aA, PRInt32 aB)
+{
+  nsIAtom* tag = aContent->Tag();
+  PRInt32 nameSpace = aContent->GetNameSpaceID();
+
+  PRUint32 index = 0, count = 0;
+  PRUint32 childCount = aParent->GetChildCount();
+  for (PRUint32 i = 0; i < childCount; i++) {
+    nsIContent* child = aParent->GetChildAt(i);
+    if (!child || !IsSignificantChild(child, PR_FALSE, PR_FALSE)) {
+      continue;
+    }
+    if (aOfType &&
+        (child->Tag() != tag || child->GetNameSpaceID() != nameSpace)) {
+      continue;
+    }
+    ++count;
+    if (child == aContent) {
+      index = count;
+    }
+  }
+
+  if (index == 0) {
+    // aContent is not one of the children we count
+    return PR_FALSE;
+  }
+
+  PRInt32 position = aFromEnd ? PRInt32(count - index + 1) : PRInt32(index);
+
+  if (aA == 0) {
+    return position == aB;
+  }
+
+  PRInt32 diff = position - aB;
+  if (diff == 0) {
+    return PR_TRUE;
+  }
+  if (aA > 0) {
+    return diff > 0 && (diff % aA) == 0;
+  }
+  return diff < 0 && (diff % aA) == 0;
+}
+
 #define STATE_CHECK(_state)                                  \
   ((aStateMask & (_state)) ||                                \
    (localTrue == (0 != (data.mEventState & (_state)))))
@@ -3019,6 +3067,43 @@ static PRBool SelectorMatches(RuleProcessorData &data,
       }
       result = localTrue == (data.mContent == onlyChild &&
                              moreChild == nsnull);
+    }
+    else if (nsCSSPseudoClasses::IsNthPseudoClass(pseudoClass->mAtom) ||
+             nsCSSPseudoClasses::firstOfType == pseudoClass->mAtom ||
+             nsCSSPseudoClasses::lastOfType == pseudoClass->mAtom ||
+             nsCSSPseudoClasses::onlyOfType == pseudoClass->mAtom) {
+      nsIAtom* pseudo = pseudoClass->mAtom;
+      nsIContent* parent = data.mParentContent;
+      PRBool matches = PR_FALSE;
+
+      if (parent) {
+        if (nsCSSPseudoClasses::onlyOfType == pseudo) {
+          matches = MatchNth(parent, data.mContent, PR_TRUE, PR_FALSE, 0, 1) &&
+                    MatchNth(parent, data.mContent, PR_TRUE, PR_TRUE, 0, 1);
+        }
+        else if (nsCSSPseudoClasses::firstOfType == pseudo) {
+          matches = MatchNth(parent, data.mContent, PR_TRUE, PR_FALSE, 0, 1);
+        }
+        else if (nsCSSPseudoClasses::lastOfType == pseudo) {
+          matches = MatchNth(parent, data.mContent, PR_TRUE, PR_TRUE, 0, 1);
+        }
+        else {
+          PRBool ofType = (nsCSSPseudoClasses::nthOfType == pseudo ||
+                           nsCSSPseudoClasses::nthLastOfType == pseudo);
+          PRBool fromEnd = (nsCSSPseudoClasses::nthLastChild == pseudo ||
+                            nsCSSPseudoClasses::nthLastOfType == pseudo);
+
+          PRInt32 a = 0, b = 0;
+          NS_ASSERTION(pseudoClass->mString, "null nth argument");
+          if (pseudoClass->mString &&
+              nsCSSPseudoClasses::ParseNth(nsDependentString(pseudoClass->mString),
+                                           a, b)) {
+            matches = MatchNth(parent, data.mContent, ofType, fromEnd, a, b);
+          }
+        }
+      }
+
+      result = localTrue == matches;
     }
     else if (nsCSSPseudoClasses::empty == pseudoClass->mAtom ||
              nsCSSPseudoClasses::mozOnlyWhitespace == pseudoClass->mAtom) {

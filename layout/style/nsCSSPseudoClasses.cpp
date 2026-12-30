@@ -65,3 +65,178 @@ PRBool nsCSSPseudoClasses::IsPseudoClass(nsIAtom *aAtom)
                                    NS_ARRAY_LENGTH(CSSPseudoClasses_info));
 }
 
+static PRBool IsNthSpace(PRUnichar aChar)
+{
+  return aChar == ' ' || aChar == '\t' || aChar == '\n' ||
+         aChar == '\r' || aChar == '\f';
+}
+
+static PRBool IsNthDigit(PRUnichar aChar)
+{
+  return aChar >= '0' && aChar <= '9';
+}
+
+// static
+PRBool nsCSSPseudoClasses::IsNthPseudoClass(nsIAtom *aAtom)
+{
+  return aAtom == nthChild || aAtom == nthLastChild ||
+         aAtom == nthOfType || aAtom == nthLastOfType;
+}
+
+// static
+PRBool nsCSSPseudoClasses::ParseNth(const nsAString& aString,
+                                    PRInt32& aA, PRInt32& aB)
+{
+  const PRUnichar* cur = aString.BeginReading();
+  const PRUnichar* end = aString.EndReading();
+
+  while (cur < end && IsNthSpace(*cur)) {
+    ++cur;
+  }
+  if (cur == end) {
+    return PR_FALSE;
+  }
+
+  // "odd" and "even"
+  if (end - cur >= 3 &&
+      (*cur == 'o' || *cur == 'O') &&
+      (cur[1] == 'd' || cur[1] == 'D') &&
+      (cur[2] == 'd' || cur[2] == 'D')) {
+    cur += 3;
+    while (cur < end && IsNthSpace(*cur)) ++cur;
+    if (cur != end) return PR_FALSE;
+    aA = 2;
+    aB = 1;
+    return PR_TRUE;
+  }
+  if (end - cur >= 4 &&
+      (*cur == 'e' || *cur == 'E') &&
+      (cur[1] == 'v' || cur[1] == 'V') &&
+      (cur[2] == 'e' || cur[2] == 'E') &&
+      (cur[3] == 'n' || cur[3] == 'N')) {
+    cur += 4;
+    while (cur < end && IsNthSpace(*cur)) ++cur;
+    if (cur != end) return PR_FALSE;
+    aA = 2;
+    aB = 0;
+    return PR_TRUE;
+  }
+
+  PRInt32 sign = 1;
+  if (*cur == '+') {
+    ++cur;
+  }
+  else if (*cur == '-') {
+    sign = -1;
+    ++cur;
+  }
+
+  PRBool haveDigits = PR_FALSE;
+  PRInt32 value = 0;
+  while (cur < end && IsNthDigit(*cur)) {
+    haveDigits = PR_TRUE;
+    value = value * 10 + (*cur - '0');
+    if (value > 1000000) {
+      return PR_FALSE;
+    }
+    ++cur;
+  }
+
+  if (cur < end && (*cur == 'n' || *cur == 'N')) {
+    ++cur;
+    aA = sign * (haveDigits ? value : 1);
+    aB = 0;
+
+    while (cur < end && IsNthSpace(*cur)) ++cur;
+    if (cur < end) {
+      PRInt32 bSign = 1;
+      if (*cur == '+') {
+        ++cur;
+      }
+      else if (*cur == '-') {
+        bSign = -1;
+        ++cur;
+      }
+      else {
+        return PR_FALSE;
+      }
+
+      while (cur < end && IsNthSpace(*cur)) ++cur;
+      if (cur == end || !IsNthDigit(*cur)) {
+        return PR_FALSE;
+      }
+      PRInt32 b = 0;
+      while (cur < end && IsNthDigit(*cur)) {
+        b = b * 10 + (*cur - '0');
+        if (b > 1000000) {
+          return PR_FALSE;
+        }
+        ++cur;
+      }
+      aB = bSign * b;
+    }
+  }
+  else {
+    if (!haveDigits) {
+      return PR_FALSE;
+    }
+    aA = 0;
+    aB = sign * value;
+  }
+
+  while (cur < end && IsNthSpace(*cur)) ++cur;
+  return cur == end;
+}
+
+// static
+static void AppendNthInt(nsAString& aString, PRInt32 aValue)
+{
+  if (aValue < 0) {
+    aString.Append(PRUnichar('-'));
+    aValue = -aValue;
+  }
+
+  PRUnichar buf[16];
+  PRInt32 i = 0;
+  do {
+    buf[i++] = PRUnichar('0' + (aValue % 10));
+    aValue /= 10;
+  } while (aValue != 0);
+
+  while (i > 0) {
+    --i;
+    aString.Append(buf[i]);
+  }
+}
+
+// static
+void nsCSSPseudoClasses::ToNthString(PRInt32 aA, PRInt32 aB,
+                                     nsAString& aResult)
+{
+  aResult.Truncate();
+
+  if (aA == 0) {
+    AppendNthInt(aResult, aB);
+    return;
+  }
+
+  if (aA == 1) {
+    aResult.AppendLiteral("n");
+  }
+  else if (aA == -1) {
+    aResult.AppendLiteral("-n");
+  }
+  else {
+    AppendNthInt(aResult, aA);
+    aResult.Append(PRUnichar('n'));
+  }
+
+  if (aB > 0) {
+    aResult.Append(PRUnichar('+'));
+    AppendNthInt(aResult, aB);
+  }
+  else if (aB < 0) {
+    AppendNthInt(aResult, aB);
+  }
+}
+

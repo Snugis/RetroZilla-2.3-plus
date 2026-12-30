@@ -243,6 +243,10 @@ protected:
   nsSelectorParsingStatus ParseLangSelector(nsCSSSelector& aSelector,
                                             nsresult&      aErrorCode);
 
+  nsSelectorParsingStatus ParseNthSelector(nsCSSSelector& aSelector,
+                                           nsIAtom*       aPseudoClass,
+                                           nsresult&      aErrorCode);
+
   nsSelectorParsingStatus ParseNegatedSimpleSelector(PRInt32&       aDataMask,
                                                      nsCSSSelector& aSelector,
                                                      nsresult&      aErrorCode);
@@ -2457,6 +2461,7 @@ CSSParserImpl::ParsePseudoSelector(PRInt32&       aDataMask,
        isTree ||
 #endif
        nsCSSPseudoClasses::notPseudo == pseudo ||
+       nsCSSPseudoClasses::IsNthPseudoClass(pseudo) ||
        nsCSSPseudoClasses::lang == pseudo)) { // There are no other function pseudos
     REPORT_UNEXPECTED_TOKEN(PEPseudoSelNonFunc);
     UngetToken();
@@ -2490,6 +2495,13 @@ CSSParserImpl::ParsePseudoSelector(PRInt32&       aDataMask,
     aDataMask |= SEL_MASK_PCLASS;
     if (nsCSSPseudoClasses::lang == pseudo) {
       nsSelectorParsingStatus parsingStatus = ParseLangSelector(aSelector, aErrorCode);
+      if (eSelectorParsingStatus_Continue != parsingStatus) {
+        return parsingStatus;
+      }
+    }
+    else if (nsCSSPseudoClasses::IsNthPseudoClass(pseudo)) {
+      nsSelectorParsingStatus parsingStatus =
+        ParseNthSelector(aSelector, pseudo, aErrorCode);
       if (eSelectorParsingStatus_Continue != parsingStatus) {
         return parsingStatus;
       }
@@ -2664,6 +2676,93 @@ CSSParserImpl::ParseLangSelector(nsCSSSelector& aSelector, nsresult& aErrorCode)
     REPORT_UNEXPECTED_TOKEN(PELangNoClose);
     return eSelectorParsingStatus_Error;
   }
+
+  return eSelectorParsingStatus_Continue;
+}
+
+//
+// Parse the argument of a pseudo-class :nth-child(),
+// :nth-last-child(), :nth-of-type() or :nth-last-of-type().
+//
+CSSParserImpl::nsSelectorParsingStatus
+CSSParserImpl::ParseNthSelector(nsCSSSelector& aSelector,
+                                nsIAtom*       aPseudoClass,
+                                nsresult&      aErrorCode)
+{
+  // Check if we have the first parenthesis
+  if (!ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
+    REPORT_UNEXPECTED_TOKEN(PELangNoArg);
+    return eSelectorParsingStatus_Error;
+  }
+
+  // Reconstruct the argument text from the tokens; the scanner splits
+  // things like "2n+1" or "n-1" into several tokens.
+  nsAutoString expr;
+  PRBool afterN = PR_FALSE;
+  for (;;) {
+    if (! GetToken(aErrorCode, PR_TRUE)) { // premature eof
+      REPORT_UNEXPECTED_EOF(PELangArgEOF);
+      return eSelectorParsingStatus_Error;
+    }
+
+    if (mToken.IsSymbol(')')) {
+      break;
+    }
+    if (eCSSToken_WhiteSpace == mToken.mType) {
+      continue;
+    }
+
+    if (eCSSToken_Ident == mToken.mType) {
+      expr.Append(mToken.mIdent);
+      PRUint32 len = mToken.mIdent.Length();
+      PRUnichar last = len ? mToken.mIdent.CharAt(len - 1) : 0;
+      afterN = (last == 'n' || last == 'N');
+    }
+    else if (eCSSToken_Number == mToken.mType) {
+      if (!mToken.mIntegerValid) {
+        REPORT_UNEXPECTED_TOKEN(PEPseudoSelBadName);
+        return eSelectorParsingStatus_Error;
+      }
+      // The scanner consumes a '+' in front of a number, so put it back
+      // when it follows the "an" part ("n+1" is Ident("n") + Number(1)).
+      if (afterN && mToken.mInteger >= 0) {
+        expr.Append(PRUnichar('+'));
+      }
+      expr.AppendInt(mToken.mInteger);
+      afterN = PR_FALSE;
+    }
+    else if (eCSSToken_Dimension == mToken.mType) {
+      if (!mToken.mIntegerValid) {
+        REPORT_UNEXPECTED_TOKEN(PEPseudoSelBadName);
+        return eSelectorParsingStatus_Error;
+      }
+      expr.AppendInt(mToken.mInteger);
+      expr.Append(mToken.mIdent);
+      PRUint32 len = mToken.mIdent.Length();
+      PRUnichar last = len ? mToken.mIdent.CharAt(len - 1) : 0;
+      afterN = (last == 'n' || last == 'N');
+    }
+    else if (mToken.IsSymbol('+') || mToken.IsSymbol('-')) {
+      expr.Append(mToken.mSymbol);
+      afterN = PR_FALSE;
+    }
+    else {
+      REPORT_UNEXPECTED_TOKEN(PEPseudoSelBadName);
+      UngetToken();
+      return eSelectorParsingStatus_Error;
+    }
+  }
+
+  PRInt32 a, b;
+  if (!nsCSSPseudoClasses::ParseNth(expr, a, b)) {
+    REPORT_UNEXPECTED_TOKEN(PEPseudoSelBadName);
+    return eSelectorParsingStatus_Error;
+  }
+
+  // Store the canonical form of the expression as the argument.
+  nsAutoString arg;
+  nsCSSPseudoClasses::ToNthString(a, b, arg);
+  aSelector.AddPseudoClass(aPseudoClass, arg.get());
 
   return eSelectorParsingStatus_Continue;
 }
