@@ -29,6 +29,7 @@
 #include "jsapi.h"
 #include "jsarray.h"
 #include "jsatom.h"
+#include "jsbool.h"
 #include "jscntxt.h"
 #include "jsconfig.h"
 #include "jsdtoa.h"
@@ -446,6 +447,69 @@ json_parse_value(JSONParser *jp, jsval *vp)
     }
 }
 
+/*
+ * ECMA-262 5th ed. 15.12.2 step 2: the "Walk" performed by the reviver.
+ *
+ * The walk itself is a tiny JS helper that is compiled on demand: it needs
+ * property deletion and enumeration, which are much simpler to express in
+ * script than through the JS 1.7 C API.
+ */
+static const char json_reviver_src[] =
+    "(function (root, reviver) {\n"
+    "    function walk(holder, name) {\n"
+    "        var val = holder[name], keys, i, len, ne;\n"
+    "        if (val !== null && typeof val === \"object\") {\n"
+    "            if (Array.isArray(val)) {\n"
+    "                for (i = 0, len = val.length; i < len; i++) {\n"
+    "                    ne = walk(val, String(i));\n"
+    "                    if (ne === undefined) delete val[i];\n"
+    "                    else val[i] = ne;\n"
+    "                }\n"
+    "            } else {\n"
+    "                keys = Object.keys(val);\n"
+    "                for (i = 0; i < keys.length; i++) {\n"
+    "                    ne = walk(val, keys[i]);\n"
+    "                    if (ne === undefined) delete val[keys[i]];\n"
+    "                    else val[keys[i]] = ne;\n"
+    "                }\n"
+    "            }\n"
+    "        }\n"
+    "        return reviver.call(holder, name, val);\n"
+    "    }\n"
+    "    return walk({ \"\": root }, \"\");\n"
+    "})\n";
+
+static JSBool
+json_revive(JSContext *cx, JSObject *scope, jsval val, jsval reviver,
+            jsval *rval)
+{
+    JSScript *script;
+    jsval args[2], fn[1];
+    JSTempValueRooter tvrScript, tvrFn, tvrArgs;
+    JSBool ok;
+
+    script = JS_CompileScript(cx, scope, json_reviver_src,
+                              sizeof(json_reviver_src) - 1, "json-reviver", 1);
+    if (!script)
+        return JS_FALSE;
+
+    fn[0] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT_SCRIPT(cx, script, &tvrScript);
+    JS_PUSH_TEMP_ROOT(cx, 1, fn, &tvrFn);
+    ok = JS_ExecuteScript(cx, scope, script, &fn[0]);
+    JS_POP_TEMP_ROOT(cx, &tvrScript);
+
+    if (ok) {
+        args[0] = val;
+        args[1] = reviver;
+        JS_PUSH_TEMP_ROOT(cx, 2, args, &tvrArgs);
+        ok = JS_CallFunctionValue(cx, scope, fn[0], 2, args, rval);
+        JS_POP_TEMP_ROOT(cx, &tvrArgs);
+    }
+    JS_POP_TEMP_ROOT(cx, &tvrFn);
+    return ok;
+}
+
 static JSBool
 json_parse(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
@@ -480,6 +544,17 @@ json_parse(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
         JS_POP_TEMP_ROOT(cx, &tvrText);
         return json_parse_error(cx);
     }
+
+    /* ECMA-262 5th ed. 15.12.2: run the reviver, if one was supplied. */
+    if (argc >= 2 && JSVAL_IS_OBJECT(argv[1]) && argv[1] != JSVAL_NULL &&
+        JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(argv[1]))) {
+        if (!json_revive(cx, obj, val[0], argv[1], &val[0])) {
+            JS_POP_TEMP_ROOT(cx, &tvrVal);
+            JS_POP_TEMP_ROOT(cx, &tvrText);
+            return JS_FALSE;
+        }
+    }
+
     JS_POP_TEMP_ROOT(cx, &tvrVal);
     JS_POP_TEMP_ROOT(cx, &tvrText);
 
@@ -577,6 +652,7 @@ json_quote_number(JSContext *cx, JSONBuf *buf, jsdouble d)
 typedef struct JSONStringifier {
     JSContext *cx;
     JSObject  *replacer;      /* array of whitelisted property names, or NULL */
+    jsval      replacerFn;    /* replacer function, or JSVAL_VOID */
     jschar    *gap;           /* indentation string, or NULL */
     size_t     gapLength;
     JSObject  *stack;         /* JS array used for cycle detection */
@@ -598,6 +674,74 @@ json_indent(JSONStringifier *jss, size_t depth)
             return JS_FALSE;
     }
     return JS_TRUE;
+}
+
+/*
+ * ECMA-262 5th ed. 15.12.3 step 2: if the value is an object with a callable
+ * toJSON property, call it with the property's key and serialize the result.
+ */
+static JSBool
+json_apply_toJSON(JSONStringifier *jss, JSObject *obj, jsval key, jsval *valp)
+{
+    JSContext *cx = jss->cx;
+    jsval toJSON, args[1], rval;
+    JSTempValueRooter tvr;
+
+    if (!JS_GetProperty(cx, obj, "toJSON", &toJSON))
+        return JS_FALSE;
+    if (JSVAL_IS_PRIMITIVE(toJSON) ||
+        !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(toJSON))) {
+        return JS_TRUE;
+    }
+
+    args[0] = key;
+    JS_PUSH_TEMP_ROOT(cx, 1, args, &tvr);
+    if (!JS_CallFunctionValue(cx, obj, toJSON, 1, args, &rval)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *valp = rval;
+    return JS_TRUE;
+}
+
+/*
+ * ECMA-262 5th ed. 15.12.3 step 3: call the replacer function, if any, with
+ * (key, value) and the holder object as its this value.
+ */
+static JSBool
+json_apply_replacer(JSONStringifier *jss, JSObject *holder, jsval key,
+                    jsval *valp)
+{
+    JSContext *cx = jss->cx;
+    jsval args[2], rval;
+    JSTempValueRooter tvr;
+
+    if (JSVAL_IS_VOID(jss->replacerFn))
+        return JS_TRUE;
+
+    args[0] = key;
+    args[1] = *valp;
+    JS_PUSH_TEMP_ROOT(cx, 2, args, &tvr);
+    if (!JS_CallFunctionValue(cx, holder, jss->replacerFn, 2, args, &rval)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *valp = rval;
+    return JS_TRUE;
+}
+
+/* Applies toJSON() and then the replacer function to *valp. */
+static JSBool
+json_prepare_value(JSONStringifier *jss, JSObject *holder, jsval key,
+                   jsval *valp)
+{
+    if (JSVAL_IS_OBJECT(*valp) && *valp != JSVAL_NULL) {
+        if (!json_apply_toJSON(jss, JSVAL_TO_OBJECT(*valp), key, valp))
+            return JS_FALSE;
+    }
+    return json_apply_replacer(jss, holder, key, valp);
 }
 
 static JSBool
@@ -659,51 +803,50 @@ json_in_replacer(JSONStringifier *jss, JSString *name, JSBool *found)
 }
 
 static JSBool
-json_serialize(JSONStringifier *jss, jsval v, size_t depth, JSBool *omitted);
+json_str_prepared(JSONStringifier *jss, jsval v, size_t depth,
+                  JSBool *omitted);
 
 /*
  * Serializes one object member: optional separator and indentation, the quoted
- * property name, a colon, and the serialized value.  Properties whose value is
- * undefined or a function are skipped, as required by ECMA-262 5th ed.
+ * property name, a colon, and the serialized value.  A member whose value
+ * turns out to be undefined (or a function) once toJSON() and the replacer
+ * function have run is skipped, as required by ECMA-262 5th ed.
  */
 static JSBool
-json_member_serialize(JSONStringifier *jss, JSBool *first, JSString *key,
-                      jsval val, size_t depth)
+json_member_serialize(JSONStringifier *jss, JSObject *obj, JSBool *first,
+                      jsval key, jsval val, size_t depth)
 {
     JSContext *cx = jss->cx;
     JSONBuf *out = &jss->out;
-    JSBool omitted;
+    jsval prep[1];
+    JSTempValueRooter tvr;
+    JSBool ok, omitted;
 
-    if (JSVAL_IS_VOID(val))
-        return JS_TRUE;
-    if (JSVAL_IS_OBJECT(val) && val != JSVAL_NULL &&
-        JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(val)))
-        return JS_TRUE;
+    prep[0] = val;
+    JS_PUSH_TEMP_ROOT(cx, 1, prep, &tvr);
 
-    if (!*first) {
-        if (!jsonbuf_putc(cx, out, ','))
-            return JS_FALSE;
+    ok = json_prepare_value(jss, obj, key, &prep[0]);
+    if (ok && !JSVAL_IS_VOID(prep[0]) &&
+        !(JSVAL_IS_OBJECT(prep[0]) && prep[0] != JSVAL_NULL &&
+          JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(prep[0])))) {
+        if (!*first)
+            ok = jsonbuf_putc(cx, out, ',');
+        if (ok) {
+            *first = JS_FALSE;
+            ok = json_indent(jss, depth + 1);
+        }
+        if (ok)
+            ok = json_quote(cx, out, JSVAL_TO_STRING(key));
+        if (ok)
+            ok = jsonbuf_putc(cx, out, ':');
+        if (ok && jss->gapLength > 0)
+            ok = jsonbuf_putc(cx, out, ' ');
+        if (ok)
+            ok = json_str_prepared(jss, prep[0], depth + 1, &omitted);
     }
-    *first = JS_FALSE;
 
-    if (!json_indent(jss, depth + 1))
-        return JS_FALSE;
-    if (!json_quote(cx, out, key))
-        return JS_FALSE;
-    if (!jsonbuf_putc(cx, out, ':'))
-        return JS_FALSE;
-    if (jss->gapLength > 0) {
-        if (!jsonbuf_putc(cx, out, ' '))
-            return JS_FALSE;
-    }
-    if (!json_serialize(jss, val, depth + 1, &omitted))
-        return JS_FALSE;
-    if (omitted) {
-        /* Should not happen (filtered above), but keep the output valid. */
-        if (!jsonbuf_puts(cx, out, "null"))
-            return JS_FALSE;
-    }
-    return JS_TRUE;
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
 }
 
 static JSBool
@@ -728,14 +871,21 @@ json_serialize_array(JSONStringifier *jss, JSObject *obj, size_t depth)
         JS_PUSH_TEMP_ROOT(cx, 1, elem, &tvr);
 
         ok = JS_GetElement(cx, obj, (jsint)i, &elem[0]);
+        if (ok)
+            ok = json_prepare_value(jss, obj, INT_TO_JSVAL((jsint)i),
+                                    &elem[0]);
         if (ok && i > 0)
             ok = jsonbuf_putc(cx, out, ',');
         if (ok)
             ok = json_indent(jss, depth + 1);
         if (ok) {
-            ok = json_serialize(jss, elem[0], depth + 1, &omitted);
-            if (ok && omitted)
+            if (JSVAL_IS_VOID(elem[0]) ||
+                (JSVAL_IS_OBJECT(elem[0]) && elem[0] != JSVAL_NULL &&
+                 JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(elem[0])))) {
                 ok = jsonbuf_puts(cx, out, "null");
+            } else {
+                ok = json_str_prepared(jss, elem[0], depth + 1, &omitted);
+            }
         }
 
         JS_POP_TEMP_ROOT(cx, &tvr);
@@ -797,7 +947,8 @@ json_serialize_object(JSONStringifier *jss, JSObject *obj, size_t depth)
         ok = JS_GetUCProperty(cx, obj, JS_GetStringChars(keyStr),
                               JS_GetStringLength(keyStr), &val[0]);
         if (ok)
-            ok = json_member_serialize(jss, &first, keyStr, val[0], depth);
+            ok = json_member_serialize(jss, obj, &first, keyVal, val[0],
+                                       depth);
 
         JS_POP_TEMP_ROOT(cx, &tvrVal);
         JS_POP_TEMP_ROOT(cx, &tvrKey);
@@ -814,20 +965,27 @@ json_serialize_object(JSONStringifier *jss, JSObject *obj, size_t depth)
     return ok;
 }
 
+/*
+ * Serializes a value that has already been through toJSON() and the replacer
+ * function.  Number/String/Boolean wrapper objects are unwrapped here.
+ */
 static JSBool
-json_serialize(JSONStringifier *jss, jsval v, size_t depth, JSBool *omitted)
+json_str_prepared(JSONStringifier *jss, jsval v, size_t depth, JSBool *omitted)
 {
     JSContext *cx = jss->cx;
     JSObject *obj;
-    JSBool ok;
+    JSBool ok, b;
     jsdouble d;
+    JSString *s;
 
     *omitted = JS_FALSE;
 
-    if (JSVAL_IS_VOID(v) || JSVAL_IS_NULL(v)) {
+    if (JSVAL_IS_VOID(v)) {
         *omitted = JS_TRUE;
         return JS_TRUE;
     }
+    if (JSVAL_IS_NULL(v))
+        return jsonbuf_puts(cx, &jss->out, "null");
     if (JSVAL_IS_BOOLEAN(v))
         return jsonbuf_puts(cx, &jss->out, (v == JSVAL_TRUE) ? "true" : "false");
     if (JSVAL_IS_NUMBER(v)) {
@@ -849,6 +1007,24 @@ json_serialize(JSONStringifier *jss, jsval v, size_t depth, JSBool *omitted)
         return JS_TRUE;
     }
 
+    /* Unwrap Number/String/Boolean objects (ECMA-262 5th ed. 15.12.3). */
+    if (OBJ_GET_CLASS(cx, obj) == &js_NumberClass) {
+        if (!JS_ValueToNumber(cx, v, &d))
+            return JS_FALSE;
+        return json_quote_number(cx, &jss->out, d);
+    }
+    if (OBJ_GET_CLASS(cx, obj) == &js_StringClass) {
+        s = JS_ValueToString(cx, v);
+        if (!s)
+            return JS_FALSE;
+        return json_quote(cx, &jss->out, s);
+    }
+    if (OBJ_GET_CLASS(cx, obj) == &js_BooleanClass) {
+        jsval pv = OBJ_GET_SLOT(cx, obj, JSSLOT_PRIVATE);
+        b = JSVAL_IS_BOOLEAN(pv) && JSVAL_TO_BOOLEAN(pv);
+        return jsonbuf_puts(cx, &jss->out, b ? "true" : "false");
+    }
+
     if (!json_stack_push(jss, obj))
         return JS_FALSE;
     if (JS_IsArrayObject(cx, obj))
@@ -864,13 +1040,15 @@ json_stringify(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                jsval *rval)
 {
     JSONStringifier jss;
-    JSTempValueRooter tvrStack, tvrVal;
+    JSTempValueRooter tvrStack, tvrVal, tvrWrapper;
     jsval val[1];
     JSBool ok, omitted;
-    JSString *str;
+    JSString *str, *emptyKey;
+    JSObject *wrapper;
 
     jss.cx = cx;
     jss.replacer = NULL;
+    jss.replacerFn = JSVAL_VOID;
     jss.gap = NULL;
     jss.gapLength = 0;
     jss.stack = NULL;
@@ -881,8 +1059,11 @@ json_stringify(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 
     if (argc >= 2 && JSVAL_IS_OBJECT(argv[1]) && argv[1] != JSVAL_NULL) {
         JSObject *rep = JSVAL_TO_OBJECT(argv[1]);
-        if (JS_IsArrayObject(cx, rep))
+        if (JS_IsArrayObject(cx, rep)) {
             jss.replacer = rep;
+        } else if (JS_ObjectIsFunction(cx, rep)) {
+            jss.replacerFn = argv[1];
+        }
     }
 
     if (argc >= 3) {
@@ -930,7 +1111,34 @@ json_stringify(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 
     val[0] = (argc >= 1) ? argv[0] : JSVAL_VOID;
     JS_PUSH_TEMP_ROOT(cx, 1, val, &tvrVal);
-    ok = json_serialize(&jss, val[0], 0, &omitted);
+
+    /*
+     * ECMA-262 5th ed. 15.12.3: the root value is serialized as
+     * Str("", {"": value}), so the replacer function gets a holder object.
+     */
+    ok = JS_FALSE;
+    omitted = JS_FALSE;
+    wrapper = JS_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (wrapper) {
+        JS_PUSH_TEMP_ROOT_OBJECT(cx, wrapper, &tvrWrapper);
+        emptyKey = JS_NewUCStringCopyN(cx, json_empty_chars, 0);
+        if (emptyKey &&
+            JS_DefineUCProperty(cx, wrapper, json_empty_chars, 0, val[0],
+                                NULL, NULL, JSPROP_ENUMERATE) &&
+            json_prepare_value(&jss, wrapper, STRING_TO_JSVAL(emptyKey),
+                               &val[0])) {
+            if (JSVAL_IS_VOID(val[0]) ||
+                (JSVAL_IS_OBJECT(val[0]) && val[0] != JSVAL_NULL &&
+                 JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(val[0])))) {
+                omitted = JS_TRUE;
+                ok = JS_TRUE;
+            } else {
+                ok = json_str_prepared(&jss, val[0], 0, &omitted);
+            }
+        }
+        JS_POP_TEMP_ROOT(cx, &tvrWrapper);
+    }
+
     JS_POP_TEMP_ROOT(cx, &tvrVal);
     JS_POP_TEMP_ROOT(cx, &tvrStack);
 
