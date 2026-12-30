@@ -1760,6 +1760,162 @@ out:
 }
 #endif
 
+/*
+ * ECMA-262 5th ed. 15.3.4.5: Function.prototype.bind.
+ *
+ * A bound function is a native function object whose target, bound this value
+ * and bound arguments are stored in three hidden (non-enumerable, read-only)
+ * properties.  fun_bound_call() reads them back from the callee, argv[-2].
+ */
+static JSBool
+fun_bound_call(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+               jsval *rval)
+{
+    jsval bound[3], *sp, *oldsp;
+    JSObject *funobj, *aobj;
+    jsuint length, i, total;
+    void *mark;
+    JSStackFrame *fp;
+    JSTempValueRooter tvr;
+    JSBool ok;
+
+    funobj = JSVAL_TO_OBJECT(argv[-2]);
+
+    bound[0] = bound[1] = bound[2] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 3, bound, &tvr);
+
+    ok = JS_GetProperty(cx, funobj, "__boundTarget__", &bound[0]);
+    if (ok)
+        ok = JS_GetProperty(cx, funobj, "__boundThis__", &bound[1]);
+    if (ok)
+        ok = JS_GetProperty(cx, funobj, "__boundArgs__", &bound[2]);
+    if (!ok || JSVAL_IS_VOID(bound[0]) || !JSVAL_IS_OBJECT(bound[2])) {
+        if (ok) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_INCOMPATIBLE_PROTO,
+                                 js_Function_str, "bind", "");
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+
+    aobj = JSVAL_TO_OBJECT(bound[2]);
+    if (!JS_GetArrayLength(cx, aobj, &length)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+
+    total = (uintN)length + argc;
+    sp = js_AllocStack(cx, 2 + total, &mark);
+    if (!sp) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+
+    /* Push target, bound this value, bound args and the call's own args. */
+    *sp++ = bound[0];
+    *sp++ = bound[1];
+    for (i = 0; i < length; i++) {
+        ok = JS_GetElement(cx, aobj, (jsint)i, sp);
+        if (!ok)
+            goto out;
+        sp++;
+    }
+    for (i = 0; i < argc; i++)
+        *sp++ = argv[i];
+
+    /* Lift the current frame to include the args and do the call. */
+    fp = cx->fp;
+    oldsp = fp->sp;
+    fp->sp = sp;
+    ok = js_Invoke(cx, total, JSINVOKE_INTERNAL | JSINVOKE_SKIP_CALLER);
+
+    *rval = fp->sp[-1];
+    fp->sp = oldsp;
+out:
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    js_FreeStack(cx, mark);
+    return ok;
+}
+
+static JSBool
+fun_bind(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsval fval, boundThis;
+    JSFunction *targetFun, *fun;
+    JSObject *funobj, *argsObj, *thisObj;
+    JSString *str;
+    uintN i, boundCount, arity, targetArity;
+    JSTempValueRooter tvrArgs, tvrFunObj;
+    JSBool ok;
+
+    if (!OBJ_DEFAULT_VALUE(cx, obj, JSTYPE_FUNCTION, &argv[-1]))
+        return JS_FALSE;
+    fval = argv[-1];
+
+    if (!VALUE_IS_FUNCTION(cx, fval)) {
+        str = JS_ValueToString(cx, fval);
+        if (str) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_INCOMPATIBLE_PROTO,
+                                 js_Function_str, "bind",
+                                 JS_GetStringBytes(str));
+        }
+        return JS_FALSE;
+    }
+
+    /* Bound this value: an object, a boxed primitive, or the global object. */
+    boundThis = JSVAL_NULL;
+    if (argc >= 1 && !JSVAL_IS_PRIMITIVE(argv[0])) {
+        boundThis = argv[0];
+    } else if (argc >= 1 && !JSVAL_IS_NULL(argv[0]) && !JSVAL_IS_VOID(argv[0])) {
+        if (!js_ValueToObject(cx, argv[0], &thisObj))
+            return JS_FALSE;
+        boundThis = OBJECT_TO_JSVAL(thisObj);
+    }
+
+    /* Bound arguments are kept in a JS array. */
+    argsObj = JS_NewArrayObject(cx, 0, NULL);
+    if (!argsObj)
+        return JS_FALSE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, argsObj, &tvrArgs);
+    for (i = 1; i < argc; i++) {
+        if (!JS_SetElement(cx, argsObj, (jsint)(i - 1), &argv[i])) {
+            JS_POP_TEMP_ROOT(cx, &tvrArgs);
+            return JS_FALSE;
+        }
+    }
+
+    targetFun = JS_ValueToFunction(cx, fval);
+    targetArity = JS_GetFunctionArity(targetFun);
+    boundCount = (argc > 0) ? argc - 1 : 0;
+    arity = (targetArity > boundCount) ? targetArity - boundCount : 0;
+
+    fun = js_NewFunction(cx, NULL, fun_bound_call, arity, 0,
+                         JS_GetParent(cx, JSVAL_TO_OBJECT(fval)), NULL);
+    if (!fun) {
+        JS_POP_TEMP_ROOT(cx, &tvrArgs);
+        return JS_FALSE;
+    }
+    funobj = fun->object;
+
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, funobj, &tvrFunObj);
+    ok = JS_DefineProperty(cx, funobj, "__boundTarget__", fval, NULL, NULL,
+                           JSPROP_READONLY | JSPROP_PERMANENT) &&
+         JS_DefineProperty(cx, funobj, "__boundThis__", boundThis, NULL, NULL,
+                           JSPROP_READONLY | JSPROP_PERMANENT) &&
+         JS_DefineProperty(cx, funobj, "__boundArgs__",
+                           OBJECT_TO_JSVAL(argsObj), NULL, NULL,
+                           JSPROP_READONLY | JSPROP_PERMANENT);
+    JS_POP_TEMP_ROOT(cx, &tvrFunObj);
+    JS_POP_TEMP_ROOT(cx, &tvrArgs);
+
+    if (!ok)
+        return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(funobj);
+    return JS_TRUE;
+}
+
 static JSFunctionSpec function_methods[] = {
 #if JS_HAS_TOSOURCE
     {js_toSource_str,   fun_toSource,   0,0,0},
@@ -1767,6 +1923,7 @@ static JSFunctionSpec function_methods[] = {
     {js_toString_str,   fun_toString,   1,0,0},
     {"apply",           fun_apply,      2,0,0},
     {call_str,          fun_call,       1,0,0},
+    {"bind",            fun_bind,       1,0,0},
 #ifdef NARCISSUS
     {"__applyConstructor__", fun_applyConstructor, 1,0,0},
 #endif
