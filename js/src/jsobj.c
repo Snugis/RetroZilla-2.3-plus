@@ -1808,6 +1808,74 @@ const char js_lookupGetter_str[] = "__lookupGetter__";
 const char js_lookupSetter_str[] = "__lookupSetter__";
 #endif
 
+/* ECMA-262 5th ed. 15.2.3.14: Object.keys */
+static JSBool
+obj_keys(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSObject *result;
+    JSIdArray *ida;
+    jsint i;
+    jsuint n;
+    JSBool ok;
+    JSTempValueRooter tvrResult;
+
+    if (argc == 0 || !JSVAL_IS_OBJECT(argv[0]) || argv[0] == JSVAL_NULL) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_OBJECT_KEYS_NOT_OBJECT);
+        return JS_FALSE;
+    }
+    obj = JSVAL_TO_OBJECT(argv[0]);
+
+    ida = JS_Enumerate(cx, obj);
+    if (!ida)
+        return JS_FALSE;
+
+    result = JS_NewArrayObject(cx, 0, NULL);
+    if (!result) {
+        JS_DestroyIdArray(cx, ida);
+        return JS_FALSE;
+    }
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, result, &tvrResult);
+
+    ok = JS_TRUE;
+    for (i = 0, n = 0; i < ida->length; i++) {
+        jsval idVal[1], strVal;
+        JSTempValueRooter tvrId, tvrStr;
+        JSString *str = NULL;
+
+        idVal[0] = JSVAL_VOID;
+        JS_PUSH_TEMP_ROOT(cx, 1, idVal, &tvrId);
+        ok = JS_IdToValue(cx, ida->vector[i], &idVal[0]);
+        if (ok) {
+            str = JS_ValueToString(cx, idVal[0]);
+            ok = (str != NULL);
+        }
+        if (ok) {
+            JS_PUSH_TEMP_ROOT_STRING(cx, str, &tvrStr);
+            strVal = STRING_TO_JSVAL(str);
+            ok = JS_SetElement(cx, result, (jsint)n, &strVal);
+            JS_POP_TEMP_ROOT(cx, &tvrStr);
+            n++;
+        }
+        JS_POP_TEMP_ROOT(cx, &tvrId);
+        if (!ok)
+            break;
+    }
+
+    JS_POP_TEMP_ROOT(cx, &tvrResult);
+    JS_DestroyIdArray(cx, ida);
+    if (!ok)
+        return JS_FALSE;
+
+    *rval = OBJECT_TO_JSVAL(result);
+    return JS_TRUE;
+}
+
+static JSFunctionSpec object_static_methods[] = {
+    {"keys",                      obj_keys,           1, 0, 0},
+    {0, 0, 0, 0, 0}
+};
+
 static JSFunctionSpec object_methods[] = {
 #if JS_HAS_TOSOURCE
     {js_toSource_str,             js_obj_toSource,    0, 0, OBJ_TOSTRING_EXTRA},
@@ -2270,7 +2338,8 @@ js_InitObjectClass(JSContext *cx, JSObject *obj)
     JSObject *proto;
 
     proto = JS_InitClass(cx, obj, NULL, &js_ObjectClass, Object, 1,
-                         object_props, object_methods, NULL, NULL);
+                         object_props, object_methods, NULL,
+                         object_static_methods);
     if (!proto)
         return NULL;
 

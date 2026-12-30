@@ -1878,13 +1878,30 @@ Array(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     return InitArrayObject(cx, obj, length, vector);
 }
 
+/* ECMA-262 5th ed. 15.4.3.2: Array.isArray */
+static JSBool
+array_isArray(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+              jsval *rval)
+{
+    *rval = (argc > 0 && JSVAL_IS_OBJECT(argv[0]) && argv[0] != JSVAL_NULL &&
+             JS_IsArrayObject(cx, JSVAL_TO_OBJECT(argv[0])))
+            ? JSVAL_TRUE
+            : JSVAL_FALSE;
+    return JS_TRUE;
+}
+
+static JSFunctionSpec array_static_methods[] = {
+    {"isArray",             array_isArray,          1, 0, 0},
+    {0, 0, 0, 0, 0}
+};
+
 JSObject *
 js_InitArrayClass(JSContext *cx, JSObject *obj)
 {
     JSObject *proto;
 
     proto = JS_InitClass(cx, obj, NULL, &js_ArrayClass, Array, 1,
-                         NULL, array_methods, NULL, NULL);
+                         NULL, array_methods, NULL, array_static_methods);
 
     /* Initialize the Array prototype object so it gets a length property. */
     if (!proto || !InitArrayObject(cx, proto, 0, NULL))

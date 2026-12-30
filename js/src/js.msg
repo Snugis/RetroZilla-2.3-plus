@@ -302,3 +302,4 @@ MSG_DEF(JSMSG_NON_LIST_XML_METHOD,    219, 2, JSEXN_TYPEERR, "cannot call {0} me
 MSG_DEF(JSMSG_EMPTY_ARRAY_REDUCE,     220, 0, JSEXN_TYPEERR, "reduce of empty array with no initial value")
 MSG_DEF(JSMSG_JSON_BAD_PARSE,          221, 0, JSEXN_SYNTAXERR, "JSON.parse: bad parse")
 MSG_DEF(JSMSG_JSON_CYCLIC_VALUE,       222, 0, JSEXN_TYPEERR, "cyclic object value")
+MSG_DEF(JSMSG_OBJECT_KEYS_NOT_OBJECT,  223, 0, JSEXN_TYPEERR, "Object.keys called on non-object")

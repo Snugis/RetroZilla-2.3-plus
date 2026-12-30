@@ -2220,6 +2220,47 @@ str_sub(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 }
 #endif /* JS_HAS_STR_HTML_HELPERS */
 
+/* ECMA-262 5th ed. 15.5.4.20: String.prototype.trim */
+#define JS_IS_TRIM_SPACE(c)                                                   \
+    ((c) == 0x09 || (c) == 0x0A || (c) == 0x0B || (c) == 0x0C ||              \
+     (c) == 0x0D || (c) == 0x20 || (c) == 0xA0 || (c) == 0x1680 ||            \
+     (c) == 0x180E || ((c) >= 0x2000 && (c) <= 0x200A) || (c) == 0x2028 ||    \
+     (c) == 0x2029 || (c) == 0x202F || (c) == 0x205F || (c) == 0x3000 ||      \
+     (c) == 0xFEFF)
+
+static JSBool
+str_trim(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSString *str;
+    const jschar *chars;
+    size_t length, begin, end;
+
+    str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+    if (!str)
+        return JS_FALSE;
+    argv[-1] = STRING_TO_JSVAL(str);
+
+    chars = JSSTRING_CHARS(str);
+    length = JSSTRING_LENGTH(str);
+
+    begin = 0;
+    while (begin < length && JS_IS_TRIM_SPACE(chars[begin]))
+        begin++;
+    end = length;
+    while (end > begin && JS_IS_TRIM_SPACE(chars[end - 1]))
+        end--;
+
+    if (begin == 0 && end == length) {
+        *rval = STRING_TO_JSVAL(str);
+        return JS_TRUE;
+    }
+    str = js_NewDependentString(cx, str, begin, end - begin, 0);
+    if (!str)
+        return JS_FALSE;
+    *rval = STRING_TO_JSVAL(str);
+    return JS_TRUE;
+}
+
 static JSFunctionSpec string_methods[] = {
 #if JS_HAS_TOSOURCE
     {"quote",               str_quote,              0,JSFUN_GENERIC_NATIVE|
@@ -2249,6 +2290,8 @@ static JSFunctionSpec string_methods[] = {
     {"toLocaleUpperCase",   str_toLocaleUpperCase,  0,JSFUN_GENERIC_NATIVE|
                                                       JSFUN_THISP_PRIMITIVE,0},
     {"localeCompare",       str_localeCompare,      1,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
+    {"trim",                str_trim,               0,JSFUN_GENERIC_NATIVE|
                                                       JSFUN_THISP_PRIMITIVE,0},
 
     /* Perl-ish methods (search is actually Python-esque). */
