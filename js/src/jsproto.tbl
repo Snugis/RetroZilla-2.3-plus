@@ -70,6 +70,8 @@
 # define FILE_INIT                      js_InitNullClass
 #endif
 
+# define JSON_INIT                      js_InitJSONClass
+
 /*
  * Enumerator codes in the second column must not change -- they are part of
  * the JS XDR API.
@@ -102,7 +104,7 @@ JS_PROTO(URIError,              24,     js_InitExceptionClasses)
 JS_PROTO(Generator,             25,     GENERATOR_INIT)
 JS_PROTO(Iterator,              26,     js_InitIteratorClasses)
 JS_PROTO(StopIteration,         27,     js_InitIteratorClasses)
-JS_PROTO(UnusedProto28,         28,     js_InitNullClass)
+JS_PROTO(JSON,                  28,     JSON_INIT)
 JS_PROTO(File,                  29,     FILE_INIT)
 JS_PROTO(Block,                 30,     js_InitBlockClass)
 
@@ -114,3 +116,4 @@ JS_PROTO(Block,                 30,     js_InitBlockClass)
 #undef ATTRIBUTE_INIT
 #undef GENERATOR_INIT
 #undef FILE_INIT
+#undef JSON_INIT

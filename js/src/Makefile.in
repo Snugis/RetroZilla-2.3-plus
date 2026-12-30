@@ -86,6 +86,7 @@ CSRCS		= \
 		jslock.c \
 		jslog2.c \
 		jslong.c \
+		json.c \
 		jsmath.c \
 		jsnum.c \
 		jsobj.c \

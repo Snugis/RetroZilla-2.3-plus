@@ -67,6 +67,7 @@
 #include "jsinterp.h"
 #include "jslock.h"
 #include "jsmath.h"
+#include "json.h"
 #include "jsnum.h"
 #include "jsobj.h"
 #include "jsopcode.h"
@@ -1333,6 +1334,7 @@ static JSStdName standard_class_atoms[] = {
     {js_InitBooleanClass,               EAGER_ATOM_AND_CLASP(Boolean)},
     {js_InitDateClass,                  EAGER_ATOM_AND_CLASP(Date)},
     {js_InitMathClass,                  EAGER_ATOM_AND_CLASP(Math)},
+    {js_InitJSONClass,                  EAGER_ATOM_AND_CLASP(JSON)},
     {js_InitNumberClass,                EAGER_ATOM_AND_CLASP(Number)},
     {js_InitStringClass,                EAGER_ATOM_AND_CLASP(String)},
     {js_InitCallClass,                  EAGER_ATOM_AND_CLASP(Call)},
