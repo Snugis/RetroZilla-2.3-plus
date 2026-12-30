@@ -2732,11 +2732,15 @@ CSSParserImpl::ParseNthSelector(nsCSSSelector& aSelector,
       afterN = PR_FALSE;
     }
     else if (eCSSToken_Dimension == mToken.mType) {
-      if (!mToken.mIntegerValid) {
+      // nsCSSScanner::ParseNumber() only fills mIntegerValid/mInteger for
+      // plain numbers; for a dimension the value (including its sign) is
+      // only in mNumber.
+      PRInt32 intVal = (PRInt32)mToken.mNumber;
+      if ((float)intVal != mToken.mNumber) {
         REPORT_UNEXPECTED_TOKEN(PEPseudoSelBadName);
         return eSelectorParsingStatus_Error;
       }
-      expr.AppendInt(mToken.mInteger);
+      expr.AppendInt(intVal);
       expr.Append(mToken.mIdent);
       PRUint32 len = mToken.mIdent.Length();
       PRUnichar last = len ? mToken.mIdent.CharAt(len - 1) : 0;
