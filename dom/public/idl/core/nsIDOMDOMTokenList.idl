@@ -19,7 +19,7 @@
 /**
  * The DOMTokenList interface (HTML 5), used for Element.classList.
  */
-[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a04)]
+[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a08)]
 interface nsIDOMDOMTokenList : nsISupports
 {
   readonly attribute unsigned long  length;
@@ -28,4 +28,11 @@ interface nsIDOMDOMTokenList : nsISupports
   boolean            contains(in DOMString token);
   void               add(in DOMString token);
   void               remove(in DOMString token);
+
+  // Adds the token if it is not there, removes it otherwise; returns whether
+  // the token is in the list afterwards.
+  boolean            toggle(in DOMString token);
+
+  // Replaces aToken with aNewToken; returns false if aToken is not present.
+  boolean            replace(in DOMString token, in DOMString newToken);
 };

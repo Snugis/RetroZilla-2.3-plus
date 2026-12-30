@@ -411,6 +411,14 @@ CSS_PROP(X, outline_style, MozOutlineStyle, X, X, X, X)
 CSS_PROP(X, outline_width, MozOutlineWidth, X, X, X, X)
 CSS_PROP(X, outline_offset, MozOutlineOffset, X, X, X, X)
 
+// CSS3 unprefixed border radius: the same property ids as the -moz- ones
+// (see the aliases in nsCSSProps.cpp).
+CSS_PROP(X, _moz_border_radius, BorderRadius, X, X, X, X)
+CSS_PROP(X, _moz_border_radius_topLeft, BorderTopLeftRadius, X, X, X, X)
+CSS_PROP(X, _moz_border_radius_topRight, BorderTopRightRadius, X, X, X, X)
+CSS_PROP(X, _moz_border_radius_bottomLeft, BorderBottomLeftRadius, X, X, X, X)
+CSS_PROP(X, _moz_border_radius_bottomRight, BorderBottomRightRadius, X, X, X, X)
+
 #undef CSS_PROP_SHORTHAND
 #undef CSS_PROP_NOTIMPLEMENTED
 #undef CSS_PROP_LIST_EXCLUDE_INTERNAL

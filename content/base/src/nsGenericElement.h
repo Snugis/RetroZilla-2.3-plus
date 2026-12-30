@@ -611,6 +611,14 @@ public:
   NS_IMETHOD QuerySelectorAll(const nsAString& aSelectors,
                               nsIDOMNodeList** aReturn);
   NS_IMETHOD Matches(const nsAString& aSelectors, PRBool* aReturn);
+  NS_IMETHOD Closest(const nsAString& aSelectors, nsIDOMElement** aReturn);
+  NS_IMETHOD GetChildren(nsIDOMNodeList** aChildren);
+
+  NS_IMETHOD GetFirstElementChild(nsIDOMElement** aReturn);
+  NS_IMETHOD GetLastElementChild(nsIDOMElement** aReturn);
+  NS_IMETHOD GetPreviousElementSibling(nsIDOMElement** aReturn);
+  NS_IMETHOD GetNextElementSibling(nsIDOMElement** aReturn);
+  NS_IMETHOD GetChildElementCount(PRUint32* aCount);
 
   // Helpers for the Selectors API; also used by nsDocument.
   // Parses aSelectors into a selector list; on failure returns

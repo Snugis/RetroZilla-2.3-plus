@@ -69,6 +69,7 @@ SDK_XPIDLSRCS =                                 \
 XPIDLSRCS =                                     \
 	nsIDOM3Document.idl			\
 	nsIDOM3Node.idl				\
+	nsIDOMChildNode.idl			\
 	nsIDOMDOMStringList.idl			\
 	nsIDOMDOMTokenList.idl			\
 	nsIDOMNameList.idl			\

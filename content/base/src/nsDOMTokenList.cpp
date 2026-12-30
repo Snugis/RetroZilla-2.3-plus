@@ -224,3 +224,94 @@ nsDOMTokenList::Remove(const nsAString& aToken)
 
   return SetAttrValue(result);
 }
+
+NS_IMETHODIMP
+nsDOMTokenList::Toggle(const nsAString& aToken, PRBool* aResult)
+{
+  NS_ENSURE_ARG_POINTER(aResult);
+  if (!IsValidToken(aToken))
+    return NS_ERROR_DOM_SYNTAX_ERR;
+
+  PRBool present = PR_FALSE;
+  nsresult rv = Contains(aToken, &present);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  if (present) {
+    *aResult = PR_FALSE;
+    return Remove(aToken);
+  }
+
+  *aResult = PR_TRUE;
+  return Add(aToken);
+}
+
+NS_IMETHODIMP
+nsDOMTokenList::Replace(const nsAString& aToken, const nsAString& aNewToken,
+                        PRBool* aResult)
+{
+  NS_ENSURE_ARG_POINTER(aResult);
+  if (!IsValidToken(aToken) || !IsValidToken(aNewToken))
+    return NS_ERROR_DOM_SYNTAX_ERR;
+
+  *aResult = PR_FALSE;
+
+  PRBool present = PR_FALSE;
+  nsresult rv = Contains(aToken, &present);
+  NS_ENSURE_SUCCESS(rv, rv);
+  if (!present)
+    return NS_OK;
+
+  *aResult = PR_TRUE;
+
+  if (aToken.Equals(aNewToken))
+    return NS_OK;
+
+  nsAutoString value;
+  if (mElement->GetAttr(kNameSpaceID_None, mAttr, value) !=
+      NS_CONTENT_ATTR_HAS_VALUE) {
+    return NS_OK;
+  }
+
+  // Replace the token in place, making sure the new token shows up only once
+  // no matter where it already was in the list.
+  nsAutoString result;
+  const PRUnichar* cur = value.BeginReading();
+  const PRUnichar* end = value.EndReading();
+  PRBool addedNew = PR_FALSE;
+  while (cur < end) {
+    while (cur < end && IsTokenSpace(*cur))
+      cur++;
+    if (cur >= end)
+      break;
+    const PRUnichar* start = cur;
+    while (cur < end && !IsTokenSpace(*cur))
+      cur++;
+    PRUint32 len = (PRUint32)(cur - start);
+
+    if (TokenEquals(start, len, aToken)) {
+      if (!addedNew) {
+        if (!result.IsEmpty())
+          result.Append(PRUnichar(' '));
+        result.Append(aNewToken);
+        addedNew = PR_TRUE;
+      }
+      continue;
+    }
+
+    if (TokenEquals(start, len, aNewToken)) {
+      if (addedNew)
+        continue; // duplicate of the replacement
+      if (!result.IsEmpty())
+        result.Append(PRUnichar(' '));
+      result.Append(start, len);
+      addedNew = PR_TRUE;
+      continue;
+    }
+
+    if (!result.IsEmpty())
+      result.Append(PRUnichar(' '));
+    result.Append(start, len);
+  }
+
+  return SetAttrValue(result);
+}

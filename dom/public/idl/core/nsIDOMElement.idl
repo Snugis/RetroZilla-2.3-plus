@@ -51,7 +51,7 @@ interface nsIDOMDOMTokenList;
  * @status FROZEN
  */
 
-[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a05)]
+[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a07)]
 interface nsIDOMElement : nsIDOMNode
 {
   readonly attribute DOMString        tagName;
@@ -109,5 +109,22 @@ interface nsIDOMElement : nsIDOMNode
 
   // Selectors API: whether the element matches the selector list.
   boolean            matches(in DOMString selectors);
+
+  // Selectors API: the closest ancestor (or the element itself) matching the
+  // selector list, or null.
+  nsIDOMElement      closest(in DOMString selectors);
+
+  // NOTE: element.remove() (DOM4 ChildNode) lives in nsIDOMChildNode, which
+  // is mixed in through the classinfo maps; xpidl rejects an operation named
+  // "remove" here as a conflict with nsIDOMHTMLSelectElement::remove(in long).
+
+  // HTML5 ParentNode / ChildNode element traversal (elements only, text and
+  // comment nodes are skipped).  "children" is a live list.
+  readonly attribute nsIDOMNodeList  children;
+  readonly attribute nsIDOMElement   firstElementChild;
+  readonly attribute nsIDOMElement   lastElementChild;
+  readonly attribute nsIDOMElement   previousElementSibling;
+  readonly attribute nsIDOMElement   nextElementSibling;
+  readonly attribute unsigned long   childElementCount;
 
 };

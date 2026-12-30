@@ -111,6 +111,7 @@
 #include "nsICategoryManager.h"
 #include "nsIDOMNSFeatureFactory.h"
 #include "nsIDOMDocumentType.h"
+#include "nsIDOMChildNode.h"
 
 
 /**
@@ -1797,6 +1798,214 @@ nsGenericElement::QuerySelectorAll(const nsAString& aSelectors,
   *aReturn = result.get();
   NS_ADDREF(*aReturn);
 
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::Closest(const nsAString& aSelectors, nsIDOMElement** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsCSSSelectorList *list = nsnull;
+  nsresult rv = ParseSelectorListForQuery(GetCurrentDoc(), aSelectors, &list);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  nsIContent *match = nsnull;
+  for (nsIContent *cur = this; cur; cur = cur->GetParent()) {
+    if (cur->IsContentOfType(nsIContent::eELEMENT) &&
+        MatchesSelector(list, cur)) {
+      match = cur;
+      break;
+    }
+  }
+  delete list;
+
+  if (match) {
+    nsCOMPtr<nsIDOMElement> element(do_QueryInterface(match));
+    NS_ENSURE_TRUE(element, NS_ERROR_FAILURE);
+    *aReturn = element.get();
+    NS_ADDREF(*aReturn);
+  }
+
+  return NS_OK;
+}
+
+// nsIDOMChildNode
+//
+// Elements don't inherit nsIDOMChildNode (adding another nsISupports base to
+// nsGenericElement would make nsISupports conversions ambiguous all over),
+// so it is mixed in through a tearoff, like nsIDOMEventTarget/nsIDOM3Node.
+
+class nsChildNodeTearoff : public nsIDOMChildNode
+{
+public:
+  nsChildNodeTearoff(nsIContent *aContent) : mContent(aContent) {}
+
+  NS_DECL_ISUPPORTS
+  NS_DECL_NSIDOMCHILDNODE
+
+private:
+  nsCOMPtr<nsIContent> mContent;
+};
+
+NS_IMPL_ADDREF(nsChildNodeTearoff)
+NS_IMPL_RELEASE(nsChildNodeTearoff)
+
+NS_INTERFACE_MAP_BEGIN(nsChildNodeTearoff)
+  NS_INTERFACE_MAP_ENTRY(nsIDOMChildNode)
+  NS_INTERFACE_MAP_ENTRY_AMBIGUOUS(nsISupports, nsIDOMChildNode)
+NS_INTERFACE_MAP_END
+
+NS_IMETHODIMP
+nsChildNodeTearoff::Remove()
+{
+  nsIContent *parent = mContent->GetParent();
+  if (parent) {
+    PRInt32 index = parent->IndexOf(mContent);
+    if (index >= 0) {
+      parent->RemoveChildAt(PRUint32(index), PR_TRUE);
+    }
+  }
+  return NS_OK;
+}
+
+// Matcher for the |children| list: any element.
+static PRBool
+MatchElementNode(nsIContent* aContent, PRInt32 aNamespaceID, nsIAtom* aAtom,
+                 const nsAString& aData)
+{
+  return aContent && aContent->IsContentOfType(nsIContent::eELEMENT);
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetChildren(nsIDOMNodeList** aChildren)
+{
+  NS_ENSURE_ARG_POINTER(aChildren);
+  *aChildren = nsnull;
+
+  // A live list of the direct element children: a non-deep content list
+  // rooted at this element.
+  nsContentList *list = new nsContentList(GetCurrentDoc(), MatchElementNode,
+                                          EmptyString(), this, PR_FALSE);
+  NS_ENSURE_TRUE(list, NS_ERROR_OUT_OF_MEMORY);
+
+  NS_ADDREF(list);
+  *aChildren = list;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetFirstElementChild(nsIDOMElement** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  PRUint32 i, count = GetChildCount();
+  for (i = 0; i < count; i++) {
+    nsIContent *child = GetChildAt(i);
+    if (child && child->IsContentOfType(nsIContent::eELEMENT)) {
+      nsCOMPtr<nsIDOMElement> element(do_QueryInterface(child));
+      NS_ENSURE_TRUE(element, NS_ERROR_FAILURE);
+      *aReturn = element.get();
+      NS_ADDREF(*aReturn);
+      return NS_OK;
+    }
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetLastElementChild(nsIDOMElement** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  PRUint32 count = GetChildCount();
+  for (PRUint32 i = count; i > 0; i--) {
+    nsIContent *child = GetChildAt(i - 1);
+    if (child && child->IsContentOfType(nsIContent::eELEMENT)) {
+      nsCOMPtr<nsIDOMElement> element(do_QueryInterface(child));
+      NS_ENSURE_TRUE(element, NS_ERROR_FAILURE);
+      *aReturn = element.get();
+      NS_ADDREF(*aReturn);
+      return NS_OK;
+    }
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetPreviousElementSibling(nsIDOMElement** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsIContent *parent = GetParent();
+  if (!parent) {
+    return NS_OK;
+  }
+
+  PRInt32 index = parent->IndexOf(this);
+  while (index > 0) {
+    nsIContent *sibling = parent->GetChildAt(--index);
+    if (sibling && sibling->IsContentOfType(nsIContent::eELEMENT)) {
+      nsCOMPtr<nsIDOMElement> element(do_QueryInterface(sibling));
+      NS_ENSURE_TRUE(element, NS_ERROR_FAILURE);
+      *aReturn = element.get();
+      NS_ADDREF(*aReturn);
+      return NS_OK;
+    }
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetNextElementSibling(nsIDOMElement** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsIContent *parent = GetParent();
+  if (!parent) {
+    return NS_OK;
+  }
+
+  PRInt32 index = parent->IndexOf(this);
+  if (index < 0) {
+    return NS_OK;
+  }
+
+  PRUint32 count = parent->GetChildCount();
+  for (PRUint32 i = PRUint32(index) + 1; i < count; i++) {
+    nsIContent *sibling = parent->GetChildAt(i);
+    if (sibling && sibling->IsContentOfType(nsIContent::eELEMENT)) {
+      nsCOMPtr<nsIDOMElement> element(do_QueryInterface(sibling));
+      NS_ENSURE_TRUE(element, NS_ERROR_FAILURE);
+      *aReturn = element.get();
+      NS_ADDREF(*aReturn);
+      return NS_OK;
+    }
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetChildElementCount(PRUint32* aCount)
+{
+  NS_ENSURE_ARG_POINTER(aCount);
+  *aCount = 0;
+
+  PRUint32 i, count = GetChildCount(), elements = 0;
+  for (i = 0; i < count; i++) {
+    nsIContent *child = GetChildAt(i);
+    if (child && child->IsContentOfType(nsIContent::eELEMENT)) {
+      elements++;
+    }
+  }
+  *aCount = elements;
   return NS_OK;
 }
 
@@ -3898,6 +4107,7 @@ NS_INTERFACE_MAP_BEGIN(nsGenericElement)
   NS_INTERFACE_MAP_ENTRY(nsIContent)
   NS_INTERFACE_MAP_ENTRY(nsIStyledContent)
   NS_INTERFACE_MAP_ENTRY(nsIDOMGCParticipant)
+  NS_INTERFACE_MAP_ENTRY_TEAROFF(nsIDOMChildNode, new nsChildNodeTearoff(this))
   NS_INTERFACE_MAP_ENTRY_TEAROFF(nsIDOM3Node, new nsNode3Tearoff(this))
   NS_INTERFACE_MAP_ENTRY_TEAROFF(nsIDOMEventReceiver,
                                  nsDOMEventRTTearoff::Create(this))
