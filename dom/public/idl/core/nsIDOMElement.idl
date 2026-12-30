@@ -39,6 +39,8 @@
 
 #include "nsIDOMNode.idl"
 
+interface nsIDOMDOMTokenList;
+
 /**
  * The nsIDOMElement interface represents an element in an HTML or 
  * XML document. 
@@ -49,7 +51,7 @@
  * @status FROZEN
  */
 
-[scriptable, uuid(a6cf9078-15b3-11d2-932e-00805f8add32)]
+[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a02)]
 interface nsIDOMElement : nsIDOMNode
 {
   readonly attribute DOMString        tagName;
@@ -91,4 +93,11 @@ interface nsIDOMElement : nsIDOMNode
   // Introduced in DOM Level 2:
   boolean            hasAttributeNS(in DOMString namespaceURI, 
                                     in DOMString localName);
+  // HTML 5: live list of descendant elements whose class attribute contains
+  // all the whitespace separated tokens of classNames.
+  nsIDOMNodeList     getElementsByClassName(in DOMString classNames);
+
+  // HTML 5: the class attribute of the element as a DOMTokenList.
+  readonly attribute nsIDOMDOMTokenList classList;
+
 };

@@ -226,6 +226,9 @@ enum nsDOMClassInfoID {
   // DOMStringList object
   eDOMClassInfo_DOMStringList_id,
 
+  // DOMTokenList object (Element.classList)
+  eDOMClassInfo_DOMTokenList_id,
+
   // NameList object used by the DOM
   eDOMClassInfo_NameList_id,
 

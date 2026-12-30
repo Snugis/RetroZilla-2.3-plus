@@ -76,6 +76,7 @@
 #include "nsContentList.h"
 #include "nsDOMError.h"
 #include "nsDOMString.h"
+#include "nsDOMTokenList.h"
 #include "nsIScriptSecurityManager.h"
 #include "nsIDOMMutationEvent.h"
 #include "nsMutationEvent.h"
@@ -1601,6 +1602,40 @@ nsGenericElement::GetElementsByTagName(const nsAString& aTagname,
 
   // transfer ref to aReturn
   *aReturn = list;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetElementsByClassName(const nsAString& aClassNames,
+                                         nsIDOMNodeList** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsContentList *list = nsContentList::GetElementsByClassName(GetCurrentDoc(),
+                                                              aClassNames,
+                                                              this);
+  NS_ENSURE_TRUE(list, NS_ERROR_OUT_OF_MEMORY);
+
+  // transfer ref to aReturn
+  *aReturn = list;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetClassList(nsIDOMDOMTokenList** aClassList)
+{
+  NS_ENSURE_ARG_POINTER(aClassList);
+  *aClassList = nsnull;
+
+  nsCOMPtr<nsIAtom> classAtom = do_GetAtom("class");
+  NS_ENSURE_TRUE(classAtom, NS_ERROR_OUT_OF_MEMORY);
+
+  nsDOMTokenList *list = new nsDOMTokenList(this, classAtom);
+  NS_ENSURE_TRUE(list, NS_ERROR_OUT_OF_MEMORY);
+
+  // transfer ref to aReturn
+  *aClassList = list;
   return NS_OK;
 }
 

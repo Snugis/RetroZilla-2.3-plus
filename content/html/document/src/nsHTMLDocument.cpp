@@ -1466,6 +1466,13 @@ nsHTMLDocument::GetElementsByTagName(const nsAString& aTagname,
 }
 
 NS_IMETHODIMP
+nsHTMLDocument::GetElementsByClassName(const nsAString& aClassNames,
+                                       nsIDOMNodeList** aReturn)
+{
+  return nsDocument::GetElementsByClassName(aClassNames, aReturn);
+}
+
+NS_IMETHODIMP
 nsHTMLDocument::GetBaseURI(nsAString &aURI)
 {
   aURI.Truncate();

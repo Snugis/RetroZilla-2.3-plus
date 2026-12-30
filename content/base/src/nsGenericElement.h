@@ -41,6 +41,7 @@
 #include "nsAutoPtr.h"
 #include "nsIXMLContent.h"
 #include "nsIDOMElement.h"
+#include "nsIDOMDOMTokenList.h"
 #include "nsIDOMDocumentFragment.h"
 #include "nsIDOMEventReceiver.h"
 #include "nsIDOM3EventTarget.h"
@@ -600,6 +601,9 @@ public:
   NS_IMETHOD RemoveAttributeNode(nsIDOMAttr* aOldAttr, nsIDOMAttr** aReturn);
   NS_IMETHOD GetElementsByTagName(const nsAString& aTagname,
                                   nsIDOMNodeList** aReturn);
+  NS_IMETHOD GetElementsByClassName(const nsAString& aClassNames,
+                                    nsIDOMNodeList** aReturn);
+  NS_IMETHOD GetClassList(nsIDOMDOMTokenList** aClassList);
   NS_IMETHOD GetAttributeNS(const nsAString& aNamespaceURI,
                             const nsAString& aLocalName,
                             nsAString& aReturn);

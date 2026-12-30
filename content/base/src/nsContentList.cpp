@@ -55,6 +55,100 @@
 
 static nsContentList *gCachedContentList;
 
+/*
+ * getElementsByClassName() support.
+ *
+ * A class name list is matched the same way Gecko does it for the DOM:
+ * the element's class attribute is split on whitespace and every requested
+ * class name has to be one of the resulting tokens.
+ */
+static PRBool
+IsClassWhitespace(PRUnichar aChar)
+{
+  return aChar == ' ' || aChar == '\t' || aChar == '\n' ||
+         aChar == '\r' || aChar == '\f';
+}
+
+// Returns true if the class attribute value aValue contains the class name
+// aToken[0..aTokenLen) as one of its whitespace separated tokens.
+static PRBool
+HasClassToken(const nsAString& aValue, const PRUnichar* aToken,
+              PRUint32 aTokenLen)
+{
+  const PRUnichar* cur = aValue.BeginReading();
+  const PRUnichar* end = aValue.EndReading();
+  const PRUnichar* tokenStart;
+  PRUint32 tokenLen, i;
+
+  while (cur < end) {
+    while (cur < end && IsClassWhitespace(*cur))
+      cur++;
+    tokenStart = cur;
+    while (cur < end && !IsClassWhitespace(*cur))
+      cur++;
+    tokenLen = (PRUint32)(cur - tokenStart);
+    if (tokenLen == aTokenLen) {
+      for (i = 0; i < tokenLen; i++) {
+        if (tokenStart[i] != aToken[i])
+          break;
+      }
+      if (i == tokenLen)
+        return PR_TRUE;
+    }
+  }
+  return PR_FALSE;
+}
+
+static PRBool
+ClassNameMatch(nsIContent* aContent, PRInt32 aNamespaceID, nsIAtom* aAtom,
+               const nsAString& aClasses)
+{
+  if (!aContent || !aContent->IsContentOfType(nsIContent::eELEMENT))
+    return PR_FALSE;
+
+  /* Note: NS_CONTENT_ATTR_HAS_VALUE is NS_OK, i.e. GetAttr() returns 0 on
+     success and an error code when the attribute is missing. */
+  nsAutoString classValue;
+  if (aContent->GetAttr(kNameSpaceID_None, nsHTMLAtoms::kClass, classValue) !=
+      NS_CONTENT_ATTR_HAS_VALUE) {
+    return PR_FALSE;
+  }
+
+  const PRUnichar* cur = aClasses.BeginReading();
+  const PRUnichar* end = aClasses.EndReading();
+  const PRUnichar* tokenStart;
+  PRUint32 tokenLen;
+  PRBool anyToken = PR_FALSE;
+
+  while (cur < end) {
+    while (cur < end && IsClassWhitespace(*cur))
+      cur++;
+    tokenStart = cur;
+    while (cur < end && !IsClassWhitespace(*cur))
+      cur++;
+    tokenLen = (PRUint32)(cur - tokenStart);
+    if (tokenLen > 0) {
+      anyToken = PR_TRUE;
+      if (!HasClassToken(classValue, tokenStart, tokenLen))
+        return PR_FALSE;
+    }
+  }
+
+  // getElementsByClassName("") matches nothing.
+  return anyToken;
+}
+
+// static
+nsContentList*
+nsContentList::GetElementsByClassName(nsIDocument* aDocument,
+                                      const nsAString& aClasses,
+                                      nsIContent* aRootContent,
+                                      PRBool aDeep)
+{
+  return new nsContentList(aDocument, ClassNameMatch, aClasses, aRootContent,
+                           aDeep);
+}
+
 nsBaseContentList::nsBaseContentList()
 {
 }

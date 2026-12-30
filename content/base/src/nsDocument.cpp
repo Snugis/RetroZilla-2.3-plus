@@ -2851,6 +2851,50 @@ nsDocument::GetElementsByTagName(const nsAString& aTagname,
 }
 
 NS_IMETHODIMP
+nsDocument::GetElementsByClassName(const nsAString& aClassNames,
+                                   nsIDOMNodeList** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  // A null root means "the whole document", including the root element.
+  nsContentList *list = nsContentList::GetElementsByClassName(this,
+                                                              aClassNames,
+                                                              nsnull);
+  NS_ENSURE_TRUE(list, NS_ERROR_OUT_OF_MEMORY);
+
+  // transfer ref to aReturn
+  *aReturn = list;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsDocument::GetHead(nsIDOMElement** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsCOMPtr<nsIContent> root = GetRootContent();
+  if (!root)
+    return NS_OK;
+
+  PRUint32 i, count = root->GetChildCount();
+  for (i = 0; i < count; i++) {
+    nsIContent *child = root->GetChildAt(i);
+    if (child && child->Tag() == nsHTMLAtoms::head &&
+        child->IsContentOfType(nsIContent::eELEMENT)) {
+      nsCOMPtr<nsIDOMElement> head = do_QueryInterface(child);
+      if (!head)
+        return NS_ERROR_FAILURE;
+      *aReturn = head;
+      NS_ADDREF(*aReturn);
+      return NS_OK;
+    }
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
 nsDocument::GetElementsByTagNameNS(const nsAString& aNamespaceURI,
                                    const nsAString& aLocalName,
                                    nsIDOMNodeList** aReturn)

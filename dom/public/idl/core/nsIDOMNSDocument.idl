@@ -43,7 +43,7 @@ interface nsIBoxObject;
 interface nsIDOMLocation;
 
 
-[scriptable, uuid(a6cf90cd-15b3-11d2-932e-00805f8add32)]
+[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a03)]
 interface nsIDOMNSDocument : nsISupports
 {
   readonly attribute DOMString            characterSet;
@@ -56,6 +56,9 @@ interface nsIDOMNSDocument : nsISupports
   readonly attribute DOMString            contentType;
   readonly attribute DOMString            lastModified;
   readonly attribute DOMString            referrer;
+
+  /* The first "head" element of the document, or null (HTML 5). */
+  readonly attribute nsIDOMElement        head;
 
   nsIBoxObject              getBoxObjectFor(in nsIDOMElement elt);
   void                      setBoxObjectFor(in nsIDOMElement elt,
