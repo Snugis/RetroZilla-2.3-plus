@@ -117,7 +117,18 @@ static const CSSPropertyAlias gAliases[] = {
   { "border-top-left-radius", eCSSProperty__moz_border_radius_topLeft },
   { "border-top-right-radius", eCSSProperty__moz_border_radius_topRight },
   { "border-bottom-left-radius", eCSSProperty__moz_border_radius_bottomLeft },
-  { "border-bottom-right-radius", eCSSProperty__moz_border_radius_bottomRight }
+  { "border-bottom-right-radius", eCSSProperty__moz_border_radius_bottomRight },
+  // Unprefixed aliases for properties that only exist with a -moz- prefix in
+  // this Gecko version.
+  { "box-sizing", eCSSProperty_box_sizing },
+  { "user-select", eCSSProperty_user_select },
+  { "user-focus", eCSSProperty_user_focus },
+  { "appearance", eCSSProperty_appearance },
+  { "background-clip", eCSSProperty__moz_background_clip },
+  { "background-origin", eCSSProperty__moz_background_origin },
+  { "column-count", eCSSProperty__moz_column_count },
+  { "column-width", eCSSProperty__moz_column_width },
+  { "column-gap", eCSSProperty__moz_column_gap }
   // Don't forget to update the sizeof in CSSPropertyAlias above with the
   // longest string when you add stuff here.
 };
@@ -288,6 +299,9 @@ const PRInt32 nsCSSProps::kBackgroundColorKTable[] = {
 const PRInt32 nsCSSProps::kBackgroundClipKTable[] = {
   eCSSKeyword_border,     NS_STYLE_BG_CLIP_BORDER,
   eCSSKeyword_padding,    NS_STYLE_BG_CLIP_PADDING,
+  /* CSS3 spellings: -box suffix, accepted as synonyms of the 1.8 values */
+  eCSSKeyword_border_box, NS_STYLE_BG_CLIP_BORDER,
+  eCSSKeyword_padding_box,NS_STYLE_BG_CLIP_PADDING,
   eCSSKeyword_UNKNOWN,-1
 };
 
@@ -302,6 +316,10 @@ const PRInt32 nsCSSProps::kBackgroundOriginKTable[] = {
   eCSSKeyword_border,     NS_STYLE_BG_ORIGIN_BORDER,
   eCSSKeyword_padding,    NS_STYLE_BG_ORIGIN_PADDING,
   eCSSKeyword_content,    NS_STYLE_BG_ORIGIN_CONTENT,
+  /* CSS3 spellings: -box suffix, accepted as synonyms of the 1.8 values */
+  eCSSKeyword_border_box, NS_STYLE_BG_ORIGIN_BORDER,
+  eCSSKeyword_padding_box,NS_STYLE_BG_ORIGIN_PADDING,
+  eCSSKeyword_content_box,NS_STYLE_BG_ORIGIN_CONTENT,
   eCSSKeyword_UNKNOWN,-1
 };
 
