@@ -2884,9 +2884,14 @@ static PRBool IsSignificantChild(nsIContent* aChild, PRBool aTextIsSignificant, 
   }
 
   if (aTextIsSignificant && isText) {
+    nsCOMPtr<nsITextContent> text = do_QueryInterface(aChild);
+
+    // An empty text node never makes an element non-empty (CSS3 :empty).
+    if (text && text->TextLength() == 0) {
+      return PR_FALSE;
+    }
+
     if (!aWhitespaceIsSignificant) {
-       nsCOMPtr<nsITextContent> text = do_QueryInterface(aChild);
-      
        if (text && !text->IsOnlyWhitespace())
          return PR_TRUE;
     }
@@ -3511,7 +3516,11 @@ static PRBool SelectorMatchesTree(RuleProcessorData& aPrevData,
       // descendant combinator and the next combinator is not
       if ((NS_IS_GREEDY_OPERATOR(selector->mOperator)) &&
           (selector->mNext) &&
-          (!NS_IS_GREEDY_OPERATOR(selector->mNext->mOperator))) {
+          ((!NS_IS_GREEDY_OPERATOR(selector->mNext->mOperator)) ||
+           // "A B ~ C": after matching B we walked up to that ancestor and
+           // tried the '~' from there; if that fails we still have to try B
+           // on an even higher ancestor (Acid3 test 42).
+           (PRUnichar('~') == selector->mNext->mOperator))) {
 
         // pretend the selector didn't match, and step through content
         // while testing the same selector

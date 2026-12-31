@@ -983,7 +983,9 @@ CSSLoaderImpl::CreateSheet(nsIURI* aURI,
       NS_ASSERTION(aLinkingContent, "Inline stylesheet without linking content?");
       baseURI = aLinkingContent->GetBaseURI();
       sheetURI = aLinkingContent->GetDocument()->GetDocumentURI();
-      originalURI = sheetURI;
+      // An embedded style sheet has no href of its own (CSSOM:
+      // StyleSheet.href is null for style elements).
+      originalURI = nsnull;
     } else {
       baseURI = aURI;
       sheetURI = aURI;

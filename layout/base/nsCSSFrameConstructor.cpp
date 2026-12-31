@@ -10430,6 +10430,16 @@ nsCSSFrameConstructor::CharacterDataChanged(nsIContent* aContent,
 {
   nsresult      rv = NS_OK;
 
+  // The style of the parent element may depend on the text of its children
+  // (:empty, :-moz-only-whitespace), so restyle it when text data changes.
+  if (aContent->IsContentOfType(nsIContent::eTEXT)) {
+    nsIContent* parent = aContent->GetParent();
+    if (parent && parent->IsContentOfType(nsIContent::eELEMENT)) {
+      PostRestyleEvent(parent, nsReStyleHint(eReStyle_Self),
+                       NS_STYLE_HINT_NONE);
+    }
+  }
+
   // Find the child frame
   nsIFrame* frame;
   mPresShell->GetPrimaryFrameFor(aContent, &frame);
@@ -10698,6 +10708,31 @@ nsCSSFrameConstructor::RestyleLaterSiblings(nsIContent *aContent)
     nsIFrame* primaryFrame = nsnull;
     mPresShell->GetPrimaryFrameFor(child, &primaryFrame);
     RestyleElement(child, primaryFrame, NS_STYLE_HINT_NONE);
+
+    // Descendants of a later sibling can be affected too: their selector may
+    // depend on the position of an ancestor among its siblings (Acid3 test 42:
+    // "#div1 ~ div div + div > div" starts matching after an insertBefore()).
+    RestyleDescendants(child);
+  }
+}
+
+void
+nsCSSFrameConstructor::RestyleDescendants(nsIContent* aContent)
+{
+  PRInt32 count = aContent->GetChildCount();
+  for (PRInt32 i = 0; i < count; ++i) {
+    nsIContent* child = aContent->GetChildAt(i);
+    if (!child || !child->IsContentOfType(nsIContent::eELEMENT)) {
+      continue;
+    }
+
+    nsIFrame* primaryFrame = nsnull;
+    mPresShell->GetPrimaryFrameFor(child, &primaryFrame);
+    if (primaryFrame) {
+      RestyleElement(child, primaryFrame, NS_STYLE_HINT_NONE);
+    }
+
+    RestyleDescendants(child);
   }
 }
 

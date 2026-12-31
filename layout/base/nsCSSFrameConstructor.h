@@ -219,6 +219,7 @@ private:
                       nsChangeHint    aMinHint);
 
   void RestyleLaterSiblings(nsIContent*     aContent);
+  void RestyleDescendants(nsIContent* aContent);
 
   /**
    * Post a restyle for the siblings whose structural pseudo-classes
