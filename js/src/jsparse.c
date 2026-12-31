@@ -5759,6 +5759,66 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         break;
 #endif /* JS_HAS_XML_SUPPORT */
 
+      case TOK_TEMPLATE_HEAD:
+      {
+        /*
+         * Template literal with substitutions: `head${e1}mid${e2}tail`.
+         * Desugar into a left-associative '+' chain of string pieces and
+         * the substitution expressions; the head is always a string, so the
+         * whole chain concatenates as strings.
+         */
+        pn = NewParseNode(cx, ts, PN_NULLARY, tc);
+        if (!pn)
+            return NULL;
+        pn->pn_type = TOK_STRING;
+        pn->pn_op = JSOP_STRING;
+        pn->pn_atom = CURRENT_TOKEN(ts).t_atom;
+
+        for (;;) {
+            pn2 = AssignExpr(cx, ts, tc);
+            if (!pn2)
+                return NULL;
+            pn = NewBinary(cx, TOK_PLUS, JSOP_ADD, pn, pn2, tc);
+            if (!pn)
+                return NULL;
+
+            tt = js_GetToken(cx, ts);
+            if (tt == TOK_ERROR)
+                return NULL;
+            if (tt == TOK_TEMPLATE_TAIL) {
+                pn3 = NewParseNode(cx, ts, PN_NULLARY, tc);
+                if (!pn3)
+                    return NULL;
+                pn3->pn_type = TOK_STRING;
+                pn3->pn_op = JSOP_STRING;
+                pn3->pn_atom = CURRENT_TOKEN(ts).t_atom;
+                pn = NewBinary(cx, TOK_PLUS, JSOP_ADD, pn, pn3, tc);
+                if (!pn)
+                    return NULL;
+                break;
+            }
+            if (tt != TOK_TEMPLATE_MIDDLE) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return NULL;
+            }
+            pn3 = NewParseNode(cx, ts, PN_NULLARY, tc);
+            if (!pn3)
+                return NULL;
+            pn3->pn_type = TOK_STRING;
+            pn3->pn_op = JSOP_STRING;
+            pn3->pn_atom = CURRENT_TOKEN(ts).t_atom;
+            pn = NewBinary(cx, TOK_PLUS, JSOP_ADD, pn, pn3, tc);
+            if (!pn)
+                return NULL;
+        }
+#if JS_HAS_SHARP_VARS
+        notsharp = JS_TRUE;
+#endif
+        break;
+      }
+
       case TOK_STRING:
 #if JS_HAS_SHARP_VARS
         notsharp = JS_TRUE;

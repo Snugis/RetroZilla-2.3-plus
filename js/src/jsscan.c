@@ -1076,6 +1076,102 @@ ScanAsSpace(jschar c)
     return JS_FALSE;
 }
 
+/*
+ * Scan one part of a template literal.  Called with the opening ` already
+ * consumed (isHead), or with the } that closes a ${ ... } substitution.
+ * Cooked text goes into the token buffer like a string literal; the part
+ * ends at "${" (TOK_TEMPLATE_HEAD/TOK_TEMPLATE_MIDDLE) or at the closing
+ * backquote (TOK_STRING when the template has no substitution at all,
+ * TOK_TEMPLATE_TAIL otherwise).
+ */
+static JSTokenType
+ScanTemplatePart(JSContext *cx, JSTokenStream *ts, JSToken *tp, JSBool isHead)
+{
+    int32 c;
+    JSAtom *atom;
+    JSTokenType tt;
+
+#define TPL_INIT_BUF()      (ts->tokenbuf.ptr = ts->tokenbuf.base)
+#define TPL_BUF_OK()        STRING_BUFFER_OK(&ts->tokenbuf)
+#define TPL_APPEND(c)       FastAppendChar(&ts->tokenbuf, (jschar) (c))
+#define TPL_TO_ATOM()       (TPL_BUF_OK()                                     \
+                             ? js_AtomizeChars(cx, ts->tokenbuf.base,         \
+                                               PTRDIFF(ts->tokenbuf.ptr,      \
+                                                       ts->tokenbuf.base,     \
+                                                       jschar),               \
+                                               0)                             \
+                             : NULL)
+
+    TPL_INIT_BUF();
+    for (;;) {
+        c = GetChar(ts);
+        if (c == EOF) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_UNTERMINATED_STRING);
+            return TOK_ERROR;
+        }
+        if (c == '`') {
+            tt = isHead ? TOK_STRING : TOK_TEMPLATE_TAIL;
+            break;
+        }
+        if (c == '$' && PeekChar(ts) == '{') {
+            (void) GetChar(ts);                 /* consume the '{' */
+            tt = isHead ? TOK_TEMPLATE_HEAD : TOK_TEMPLATE_MIDDLE;
+            break;
+        }
+        if (c == '\\') {
+            c = GetChar(ts);
+            switch (c) {
+              case 'b': c = '\b'; break;
+              case 'f': c = '\f'; break;
+              case 'n': c = '\n'; break;
+              case 'r': c = '\r'; break;
+              case 't': c = '\t'; break;
+              case 'v': c = '\v'; break;
+              case '\n': continue;            /* escaped newline: drop both */
+              case 'u':
+              {
+                jschar cp[4];
+                if (PeekChars(ts, 4, cp) &&
+                    JS7_ISHEX(cp[0]) && JS7_ISHEX(cp[1]) &&
+                    JS7_ISHEX(cp[2]) && JS7_ISHEX(cp[3])) {
+                    c = (((((JS7_UNHEX(cp[0]) << 4) + JS7_UNHEX(cp[1])) << 4)
+                          + JS7_UNHEX(cp[2])) << 4) + JS7_UNHEX(cp[3]);
+                    SkipChars(ts, 4);
+                }
+                break;
+              }
+              case 'x':
+              {
+                jschar cp[2];
+                if (PeekChars(ts, 2, cp) &&
+                    JS7_ISHEX(cp[0]) && JS7_ISHEX(cp[1])) {
+                    c = (JS7_UNHEX(cp[0]) << 4) + JS7_UNHEX(cp[1]);
+                    SkipChars(ts, 2);
+                }
+                break;
+              }
+              default:
+                break;
+            }
+        }
+        TPL_APPEND(c);
+    }
+
+    atom = TPL_TO_ATOM();
+    if (!atom)
+        return TOK_ERROR;
+    tp->pos.end.lineno = (uint16) ts->lineno;
+    tp->t_op = JSOP_STRING;
+    tp->t_atom = atom;
+    return tt;
+
+#undef TPL_INIT_BUF
+#undef TPL_BUF_OK
+#undef TPL_APPEND
+#undef TPL_TO_ATOM
+}
+
 JSTokenType
 js_GetToken(JSContext *cx, JSTokenStream *ts)
 {
@@ -1519,13 +1615,60 @@ retry:
         goto out;
     }
 
+    if (c == '`') {
+        tt = ScanTemplatePart(cx, ts, tp, JS_TRUE);
+        if (tt == TOK_ERROR)
+            goto error;
+        if (tt == TOK_TEMPLATE_HEAD) {
+            if (ts->templateTop >= NESTED_TEMPLATE_LIMIT) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_TEMPLATE_TOO_DEEP);
+                goto error;
+            }
+            ts->templateStack[ts->templateTop++] = 0;
+        }
+        goto out;
+    }
+
     switch (c) {
       case '\n': tt = TOK_EOL; goto eol_out;
       case ';':  tt = TOK_SEMI; break;
       case '[':  tt = TOK_LB; break;
       case ']':  tt = TOK_RB; break;
-      case '{':  tt = TOK_LC; break;
-      case '}':  tt = TOK_RC; break;
+      case '{':
+        if (ts->templateTop != 0)
+            ts->templateStack[ts->templateTop - 1]++;
+        tt = TOK_LC;
+        break;
+      case '}':
+        if (ts->templateTop != 0) {
+            if (ts->templateStack[ts->templateTop - 1] != 0) {
+                ts->templateStack[ts->templateTop - 1]--;
+                tt = TOK_RC;
+                break;
+            }
+            /*
+             * This } closes a ${ ... } substitution: resume scanning the
+             * template literal instead of returning '}'.
+             */
+            ts->templateTop--;
+            tt = ScanTemplatePart(cx, ts, tp, JS_FALSE);
+            if (tt == TOK_ERROR)
+                goto error;
+            if (tt == TOK_TEMPLATE_MIDDLE) {
+                if (ts->templateTop >= NESTED_TEMPLATE_LIMIT) {
+                    js_ReportCompileErrorNumber(cx, ts,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_TEMPLATE_TOO_DEEP);
+                    goto error;
+                }
+                ts->templateStack[ts->templateTop++] = 0;
+            }
+            goto out;
+        }
+        tt = TOK_RC;
+        break;
       case '(':  tt = TOK_LP; break;
       case ')':  tt = TOK_RP; break;
       case ',':  tt = TOK_COMMA; break;

@@ -307,3 +307,4 @@ MSG_DEF(JSMSG_OBJECT_METHOD_NOT_OBJECT,224, 0, JSEXN_TYPEERR, "Object method cal
 MSG_DEF(JSMSG_OBJECT_BAD_DESCRIPTOR,   225, 0, JSEXN_TYPEERR, "Property description must be an object")
 MSG_DEF(JSMSG_OBJECT_BAD_PROTO,        226, 0, JSEXN_TYPEERR, "Object prototype may only be an Object or null")
 MSG_DEF(JSMSG_INVALID_DATE_TO_ISO,     227, 0, JSEXN_RANGEERR, "Invalid Date")
+MSG_DEF(JSMSG_TEMPLATE_TOO_DEEP,       228, 0, JSEXN_SYNTAXERR, "template literal nested too deeply")

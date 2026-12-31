@@ -138,6 +138,9 @@ typedef enum JSTokenType {
     TOK_LET = 83,                       /* let keyword */
     TOK_BODY = 84,                      /* synthetic body of function with
                                            destructuring formal parameters */
+    TOK_TEMPLATE_HEAD = 85,             /* template literal `...${ */
+    TOK_TEMPLATE_MIDDLE = 86,           /* template literal }...${ */
+    TOK_TEMPLATE_TAIL = 87,             /* template literal }...` */
     TOK_RESERVED,                       /* reserved keywords */
     TOK_LIMIT                           /* domain size */
 } JSTokenType;
@@ -225,6 +228,7 @@ typedef struct JSTokenBuf {
 
 #define JS_LINE_LIMIT   256             /* logical line buffer size limit --
                                            physical line length is unlimited */
+#define NESTED_TEMPLATE_LIMIT 64        /* max nesting of `${ ... }` in templates */
 #define NTOKENS         4               /* 1 current + 2 lookahead, rounded */
 #define NTOKENS_MASK    (NTOKENS-1)     /* to power of 2 to avoid divmod by 3 */
 
@@ -249,6 +253,9 @@ struct JSTokenStream {
     void                *listenerTSData;/* listener data for this TokenStream */
     jschar              *saveEOL;       /* save next end of line in userbuf, to
                                            optimize for very long lines */
+    uintN               templateTop;    /* number of active template levels */
+    uintN               templateStack[NESTED_TEMPLATE_LIMIT];
+                                        /* brace depth of each `${ ... }` */
 };
 
 #define CURRENT_TOKEN(ts)       ((ts)->tokens[(ts)->cursor])
