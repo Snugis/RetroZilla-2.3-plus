@@ -6,7 +6,7 @@ ES5/ES6, DOM4/HTML5 and CSS3 web-platform APIs.
 **Download:** `RetroZilla-2.3-plus-win32.zip` (unpack, then run `retrozilla.exe`; no installer,
 the profile is created in `%APPDATA%\RetroZilla` on first start).
 
-SHA-256 of the zip: `D8ED2E54B22AD7D26440A088C4BE5151FF99E2E3C9DA0821E4C71EF2BB73452F`
+SHA-256 of the zip: `3258C4E3B56B70F7C2886903396ACC39B28DABC3DC87DFEFC042075276EF87CB`
 
 ## What is in this build
 
@@ -80,6 +80,18 @@ SHA-256 of the zip: `D8ED2E54B22AD7D26440A088C4BE5151FF99E2E3C9DA0821E4C71EF2BB7
   like old-games.ru lay out side by side). A block child keeps an explicit `height` / `width`
   even when its content sticks out of it. `flex-shrink`, `flex-basis`, `flex-wrap`,
   `align-self` and the `*-reverse` directions are not supported
+* custom properties: `--name: value` declarations and `var(--name)` / `var(--name, fallback)` in
+  any property value, in a `style` attribute and in a single declaration. `var()` is resolved
+  textually before the declaration is parsed, so a `calc()` in the value works too. An
+  unresolved `var()` drops the declaration (`var()` is not kept per element: the last definition
+  in a sheet wins)
+* `calc()` for lengths: sums of lengths (`px`, `em`, `ex`, `in`, `cm`, `mm`, `pt`, `pc`, `rem`),
+  `*` and `/` by a plain number and parenthesized sub-expressions, e.g.
+  `width: calc(100px + 20px)`, `padding: calc(4px + 2px) calc(3px * 2)`,
+  `width: calc((10px + 5px) * 2)`. A sum of percentages folds into one percentage
+  (`calc(60% + 10%)` is `70%`). A mixture of lengths and percentages
+  (like `calc(100% - 20px)`) is dropped, because a computed length there depends on the
+  containing block
 
 ## Test results
 
@@ -89,5 +101,6 @@ SHA-256 of the zip: `D8ED2E54B22AD7D26440A088C4BE5151FF99E2E3C9DA0821E4C71EF2BB7
   XML well-formedness and HTML5 tree construction.
 * CSS3 Selectors Test (tools.css3.info/selectors-test): **41/41 selectors, 574/574 checks**
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
-  flexbox 22, window-shims-test 21, rem-test 12, selectors-api, dom-api, border-radius): all passing
+  flexbox 22, window-shims-test 21, custom properties 18, calc 14, rem-test 12, selectors-api,
+  dom-api, border-radius): all passing
 
