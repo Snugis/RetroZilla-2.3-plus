@@ -6,7 +6,7 @@ ES5/ES6, DOM4/HTML5 and CSS3 web-platform APIs.
 **Download:** `RetroZilla-2.3-plus-win32.zip` (unpack, then run `retrozilla.exe`; no installer,
 the profile is created in `%APPDATA%\RetroZilla` on first start).
 
-SHA-256 of the zip: `DA8D4AF096716F0738FCB3C4882C7936BFD7E05BFECE8293F11D70C05D114279`
+SHA-256 of the zip: `D8ED2E54B22AD7D26440A088C4BE5151FF99E2E3C9DA0821E4C71EF2BB73452F`
 
 ## What is in this build
 
@@ -77,7 +77,8 @@ SHA-256 of the zip: `DA8D4AF096716F0738FCB3C4882C7936BFD7E05BFECE8293F11D70C05D1
 * flexbox containers: `display: flex` / `inline-flex`, `flex-direction: row | column`,
   `flex` / `flex-grow`, `align-items`, `justify-content`, `order` (mapped onto
   `-moz-box-ordinal-group`, so `order: -1` sorts before the default group and three-column sites
-  like old-games.ru lay out side by side). `flex-shrink`, `flex-basis`, `flex-wrap`,
+  like old-games.ru lay out side by side). A block child keeps an explicit `height` / `width`
+  even when its content sticks out of it. `flex-shrink`, `flex-basis`, `flex-wrap`,
   `align-self` and the `*-reverse` directions are not supported
 
 ## Test results
@@ -88,5 +89,5 @@ SHA-256 of the zip: `DA8D4AF096716F0738FCB3C4882C7936BFD7E05BFECE8293F11D70C05D1
   XML well-formedness and HTML5 tree construction.
 * CSS3 Selectors Test (tools.css3.info/selectors-test): **41/41 selectors, 574/574 checks**
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
-  flexbox 20, window-shims-test 21, rem-test 12, selectors-api, dom-api, border-radius): all passing
+  flexbox 22, window-shims-test 21, rem-test 12, selectors-api, dom-api, border-radius): all passing
 
