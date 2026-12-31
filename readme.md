@@ -85,4 +85,3 @@ SHA-256 of the zip: `6345FC5EB439090914494EA3334CDB9B07EE6AD24253098420CF82EC6FC
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
   window-shims-test 21, rem-test 12, selectors-api, dom-api, border-radius): all passing
 
-Source: <https://github.com/Snugis/RetroZilla-2.3-plus> (tag `v2.3-plus`)
