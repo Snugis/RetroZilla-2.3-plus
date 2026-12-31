@@ -6,7 +6,7 @@ websites expect. The target is unchanged: a usable browser for Windows 95 / Wind
 class machines.
 
 Everything listed below is implemented inside the engine (`js/src`, `dom`, `content`,
-`layout`) - nothing is a page-level polyfill. The fork is 31 commits on top of a RetroZilla 2.3
+`layout`) - nothing is a page-level polyfill. The fork is 35 commits on top of a RetroZilla 2.3
 source import (with the altpc patch); run `git log --oneline` to see them individually.
 
 ## Download
@@ -57,6 +57,16 @@ the profile is created in `%APPDATA%\RetroZilla` on first start).
 * XPConnect: trailing scalar and string arguments may be omitted by JavaScript callers, so
   `getComputedStyle(el)`, `cloneNode()`, `removeEventListener(type, listener)` and friends work
   as in modern browsers
+* `getAttribute('class')` and `className` return the class attribute the way it was set
+  (whitespace preserved), `getAttribute('type')` on `<input>` keeps the case it was written in
+  while the `type` property stays lowercase
+* `table.rows` also lists `tr` elements that are direct children of the table
+* `document.title` works for documents built through the DOM (XHTML/XML documents), and
+  `doctype.internalSubset` is `null` when the document type has no internal subset
+* `createElement()` / `createElementNS()` raise `INVALID_CHARACTER_ERR` for a name that is not
+  a valid XML Name (`0div`, `-div`, `.div`) and `NAMESPACE_ERR` for a malformed qualified name
+  (`:div`, `a:`)
+* `data:` URLs may contain whitespace in their base64 payload
 
 ## CSS (`layout/style`, `layout/base`)
 
@@ -71,12 +81,20 @@ the profile is created in `%APPDATA%\RetroZilla` on first start).
 * style is invalidated for the siblings of a node that is inserted or removed, so
   `:first-child` / `:last-child` / `:nth-*` stay correct on dynamic pages
 * `[id=value]` and `[for=value]` are matched case-sensitively in HTML, like in modern browsers
+* `:empty` ignores comment nodes and zero-length text nodes, and a text data change restyles the
+  parent, so `:empty` / `:-moz-only-whitespace` stay correct on dynamic pages
+* the selector matcher backtracks when a descendant combinator is followed by `~`, so
+  `#a ~ div div + div` matches as it does in a modern browser
+* class names are separated by HTML white space only (space, tab, LF, FF, CR), so `\f`, U+2003
+  and U+3000 stay part of a class name
+* `StyleSheet.href` is `null` for embedded style sheets and changing the text of a `<style>`
+  element reparses the sheet
 
 ## Test results
 
-* Acid3 (<http://acid3.acidtests.org/>): **70 / 100** (64 / 100 before the ES3/ES5 conformance
-  fixes; the remaining failures are DOM Range, DOM Traversal (`createNodeIterator`),
-  `XMLHttpRequest` progress events, SVG, XML well-formedness and the DOM event capture model)
+* Acid3 (<http://acid3.acidtests.org/>): **80 / 100** (70 / 100 before the DOM/CSS conformance
+  fixes; the remaining failures are DOM Range, DOM Traversal (`createNodeIterator`), event
+  capture, media queries, SVG, XML well-formedness and HTML5 tree construction)
 * CSS3 Selectors Test (<https://tools.css3.info/selectors-test/test.html>):
   **41 of 41 selectors passed, 0 buggy, 0 unsupported - 574 of 574 checks**
 * local test pages used during development (not part of the source tree): ES6 syntax and
