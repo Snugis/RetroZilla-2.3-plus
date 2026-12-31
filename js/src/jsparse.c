@@ -5816,6 +5816,7 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
       case TOK_LC:
       {
         JSBool afterComma;
+        JSBool propIsName;
 
         pn = NewParseNode(cx, ts, PN_LIST, tc);
         if (!pn)
@@ -5832,6 +5833,7 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 
         afterComma = JS_FALSE;
         for (;;) {
+            propIsName = JS_FALSE;
             ts->flags |= TSF_KEYWORD_IS_NAME;
             tt = js_GetToken(cx, ts);
             ts->flags &= ~TSF_KEYWORD_IS_NAME;
@@ -5842,6 +5844,7 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                     pn3->pn_dval = CURRENT_TOKEN(ts).t_dval;
                 break;
               case TOK_NAME:
+                propIsName = JS_TRUE;
 #if JS_HAS_GETTER_SETTER
                 {
                     JSAtom *atom;
@@ -5904,6 +5907,42 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                     return NULL;
             }
 #endif
+            if (propIsName) {
+                if (tt == TOK_LP) {
+                    /*
+                     * Method shorthand: "{ f(x) { ... } }" means
+                     * "{ f: function (x) { ... } }".  Put the '(' back and
+                     * fake a 'function' token over the property name, the
+                     * same way getters and setters do above.
+                     */
+                    js_UngetToken(ts);
+                    CURRENT_TOKEN(ts).t_op = JSOP_NOP;
+                    CURRENT_TOKEN(ts).type = TOK_FUNCTION;
+                    pn2 = FunctionExpr(cx, ts, tc);
+                    pn2 = NewBinary(cx, TOK_COLON, JSOP_NOP, pn3, pn2, tc);
+                    goto skip;
+                }
+                if (tt == TOK_COMMA || tt == TOK_RC) {
+                    /*
+                     * Property shorthand: "{ a }" means "{ a: a }".  Build the
+                     * value as a plain identifier so the emitter resolves it to
+                     * an argument, a local variable or a global name.
+                     */
+                    JSParseNode *val = NewParseNode(cx, ts, PN_NAME, tc);
+
+                    if (!val)
+                        return NULL;
+                    val->pn_type = TOK_NAME;
+                    val->pn_op = JSOP_NAME;
+                    val->pn_atom = pn3->pn_atom;
+                    val->pn_expr = NULL;
+                    val->pn_slot = -1;
+                    val->pn_attrs = 0;
+                    pn2 = NewBinary(cx, TOK_COLON, JSOP_NOP, pn3, val, tc);
+                    js_UngetToken(ts);
+                    goto skip;
+                }
+            }
             if (tt != TOK_COLON) {
                 js_ReportCompileErrorNumber(cx, ts,
                                             JSREPORT_TS | JSREPORT_ERROR,
