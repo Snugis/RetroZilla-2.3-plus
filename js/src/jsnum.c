@@ -270,7 +270,8 @@ num_toString(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     }
     d = JSVAL_IS_INT(v) ? (jsdouble)JSVAL_TO_INT(v) : *JSVAL_TO_DOUBLE(v);
     base = 10;
-    if (argc != 0) {
+    /* ES3/ES5: a missing or undefined radix means base 10. */
+    if (argc != 0 && !JSVAL_IS_VOID(argv[0])) {
         if (!js_ValueToECMAInt32(cx, argv[0], &base))
             return JS_FALSE;
         if (base < 2 || base > 36) {

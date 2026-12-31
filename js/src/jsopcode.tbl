@@ -476,3 +476,10 @@ OPDEF(JSOP_ENUMCONSTELEM, 214,"enumconstelem",NULL,   1,  3,  0,  3,  JOF_BYTE|J
  * which must be moved down when the block pops.
  */
 OPDEF(JSOP_LEAVEBLOCKEXPR,215,"leaveblockexpr",NULL,  3,  0,  0,  1,  JOF_UINT16)
+
+/*
+ * Hole in an array initializer, e.g. the middle element of [a, , b].  Pops the
+ * element index, counts it in the array's length, and leaves the element itself
+ * undefined (no own property) -- see JSOP_INITELEM.
+ */
+OPDEF(JSOP_INITHOLE,  216,"inithole",   NULL,         1,  1,  0,  3,  JOF_BYTE |JOF_ELEM|JOF_DETECTING)

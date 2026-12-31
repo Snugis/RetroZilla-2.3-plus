@@ -1153,7 +1153,16 @@ fun_resolve(JSContext *cx, JSObject *obj, jsval id, uintN flags,
          * If resolving "prototype" in a clone, clone the parent's prototype.
          * Pass the constructor's (obj's) parent as the prototype parent, to
          * avoid defaulting to parentProto.constructor.__parent__.
+         *
+         * ES5 13.2: a function's prototype object inherits from Object.prototype,
+         * not from the prototype of the function it was cloned from.  Linking
+         * to the clone parent's prototype made e.g.
+         *   function mk() { return function () {}; }
+         *   var g = mk(); delete g.prototype.constructor; g.prototype.constructor
+         * resolve to the template function instead of Object (Acid3 test 92).
          */
+        if (parentProto && OBJ_GET_CLASS(cx, parentProto) == &js_ObjectClass)
+            parentProto = NULL;
         proto = js_NewObject(cx, &js_ObjectClass, parentProto,
                              OBJ_GET_PARENT(cx, obj));
         if (!proto)

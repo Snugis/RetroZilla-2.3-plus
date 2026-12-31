@@ -3891,6 +3891,15 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
                               rval);
                 break;
 
+              case JSOP_INITHOLE:
+                /* Hole in an array initializer: [a, , b] */
+                xval = POP_STR();
+                lval = POP_STR();
+                todo = Sprint(&ss->sprinter, "%s%s",
+                              lval,
+                              (lval[1] != '\0' || *xval != '0') ? ", " : "");
+                break;
+
 #if JS_HAS_SHARP_VARS
               case JSOP_DEFSHARP:
                 i = (jsint) GET_ATOM_INDEX(pc);

@@ -6080,14 +6080,17 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
             if (!EmitNumberOp(cx, atomIndex, cg))
                 return JS_FALSE;
 
-            /* FIXME 260106: holes in a sparse initializer are void-filled. */
             if (pn2->pn_type == TOK_COMMA) {
-                if (js_Emit1(cx, cg, JSOP_PUSH) < 0)
+                /*
+                 * A hole: bump the array's length without defining the element,
+                 * so that `1 in ['a', , 'c']` is false (ES3 11.1.4).
+                 */
+                if (js_Emit1(cx, cg, JSOP_INITHOLE) < 0)
                     return JS_FALSE;
-            } else {
-                if (!js_EmitTree(cx, cg, pn2))
-                    return JS_FALSE;
+                continue;
             }
+            if (!js_EmitTree(cx, cg, pn2))
+                return JS_FALSE;
 
             if (js_Emit1(cx, cg, JSOP_INITELEM) < 0)
                 return JS_FALSE;

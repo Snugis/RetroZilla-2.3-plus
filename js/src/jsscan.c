@@ -1397,8 +1397,14 @@ retry:
             c = GetChar(ts);
             if (c == '\\') {
                 c = GetUnicodeEscape(ts);
-                if (!JS_ISIDENT(c))
-                    break;
+                if (!JS_ISIDENT(c)) {
+                    /* ES3 7.6: an escape may not produce a non-identifier
+                       character inside an identifier (e.g. i\u002b). */
+                    js_ReportCompileErrorNumber(cx, ts,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_ILLEGAL_CHARACTER);
+                    goto error;
+                }
                 hadUnicodeEscape = JS_TRUE;
             } else {
                 if (!JS_ISIDENT(c))

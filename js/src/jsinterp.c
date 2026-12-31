@@ -2068,7 +2068,7 @@ js_Interpret(JSContext *cx, jsbytecode *pc, jsval *result)
     jsatomid atomIndex;
     JSAtom *atom;
     uintN argc, attrs, flags, slot;
-    jsval *vp, lval, rval, ltmp, rtmp;
+    jsval *vp, lval, rval, ltmp, rtmp, rhsval;
     jsid id;
     JSObject *withobj, *iterobj;
     JSProperty *prop;
@@ -3716,14 +3716,19 @@ interrupt:
 
           BEGIN_CASE(JSOP_SETPROP)
             /* Pop the right-hand side into rval for OBJ_SET_PROPERTY. */
-            rval = FETCH_OPND(-1);
+            rval = rhsval = FETCH_OPND(-1);
 
             /* Get an immediate atom naming the property. */
             atom = GET_ATOM(cx, script, pc);
             id   = ATOM_TO_JSID(atom);
             PROPERTY_OP(-2, CACHED_SET(OBJ_SET_PROPERTY(cx, obj, id, &rval)));
             sp--;
-            STORE_OPND(-1, rval);
+            /*
+             * ES3 11.13.1: the value of an assignment expression is the value
+             * of the right-hand side, even if a property setter rewrote the
+             * value it was given (array length is such a setter).
+             */
+            STORE_OPND(-1, rhsval);
             obj = NULL;
           END_CASE(JSOP_SETPROP)
 
@@ -5256,6 +5261,31 @@ interrupt:
             sp += i;
             len = js_CodeSpec[op].length;
             DO_NEXT_OP(len);
+
+          BEGIN_CASE(JSOP_INITHOLE)
+            /*
+             * Hole in an array initializer ([a, , b]): leave the element
+             * undefined instead of defining it, but count it in the array's
+             * length (ES3 11.1.4).
+             */
+            JS_ASSERT(sp - fp->spbase >= 2);
+            FETCH_ELEMENT_ID(-1, id);
+            lval = FETCH_OPND(-2);
+            JS_ASSERT(JSVAL_IS_OBJECT(lval));
+            obj = JSVAL_TO_OBJECT(lval);
+            sp--;
+            {
+                jsuint index;
+
+                if (js_IdIsIndex(id, &index)) {
+                    SAVE_SP_AND_PC(fp);
+                    ok = js_SetLengthProperty(cx, obj, index + 1);
+                    if (!ok)
+                        goto out;
+                }
+            }
+            obj = NULL;
+          END_CASE(JSOP_INITHOLE)
 
 #if JS_HAS_SHARP_VARS
           BEGIN_CASE(JSOP_DEFSHARP)
