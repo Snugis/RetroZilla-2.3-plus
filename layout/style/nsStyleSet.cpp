@@ -257,6 +257,26 @@ nsStyleSet::AddDocStyleSheet(nsIStyleSheet* aSheet, nsIDocument* aDocument)
   return NS_OK;
 }
 
+/*
+ * A media query with a feature, like (max-width: 600px), is evaluated while
+ * the rule cascades are built, so the cached cascades of every sheet have to
+ * go when the viewport (the only dynamic feature here) changes.  The caller
+ * then restyles the document.
+ */
+void
+nsStyleSet::MediaFeatureValuesChanged()
+{
+  for (int i = 0; i < eSheetTypeCount; ++i) {
+    nsCOMArray<nsIStyleSheet>& sheets = mSheets[i];
+    for (PRInt32 j = 0, j_end = sheets.Count(); j < j_end; ++j) {
+      nsCOMPtr<nsICSSStyleSheet> cssSheet = do_QueryInterface(sheets[j]);
+      if (cssSheet) {
+        cssSheet->ClearRuleCascades();
+      }
+    }
+  }
+}
+
 #undef CHECK_APPLICABLE
 
 // Batching

@@ -79,6 +79,7 @@
 #include "nsIDOMCSSImportRule.h"
 #include "nsIDOMCSSRuleList.h"
 #include "nsIDOMMediaList.h"
+#include "prprf.h"
 #include "nsIDOMNode.h"
 #include "nsDOMError.h"
 #include "nsIPresShell.h"
@@ -821,12 +822,162 @@ NS_IMPL_RELEASE(nsMediaList)
 
 
 nsMediaList::nsMediaList()
-  : mStyleSheet(nsnull)
+  : mStyleSheet(nsnull), mCountedFeatures(PR_FALSE)
 {
 }
 
+PRInt32 nsMediaList::sListsWithFeatures = 0;
+
 nsMediaList::~nsMediaList()
 {
+  Clear();
+}
+
+/*
+ * Media queries.  The features that can be evaluated here come from the
+ * presentation: the viewport size, the colour depth (this device layer does
+ * not expose one, so a 24 bit colour display is assumed) and the resolution
+ * (1.8 has CSS px == device px, so 96dpi by definition, which is what
+ * "min-resolution: 192dpi" style queries expect to compare against).
+ */
+enum nsMediaFeatureResult {
+  eMediaFeatureFalse = 0,
+  eMediaFeatureTrue = 1,
+  eMediaFeatureUnknown = 2
+};
+
+static nsMediaFeatureResult
+EvaluateMediaExpression(const nsMediaExpression& aExpr,
+                        nsPresContext* aPresContext)
+{
+  if (!aExpr.mFeature.get() || !aPresContext) {
+    return eMediaFeatureUnknown;
+  }
+
+  nsAutoString feature;
+  aExpr.mFeature->ToString(feature);
+  ToLowerCase(feature);
+
+  PRBool isMin = PR_FALSE;
+  PRBool isMax = PR_FALSE;
+  if (StringBeginsWith(feature, NS_LITERAL_STRING("min-"))) {
+    isMin = PR_TRUE;
+    feature.Cut(0, 4);
+  }
+  else if (StringBeginsWith(feature, NS_LITERAL_STRING("max-"))) {
+    isMax = PR_TRUE;
+    feature.Cut(0, 4);
+  }
+
+  float appUnitsPerPx = aPresContext->PixelsToTwips();
+  if (appUnitsPerPx <= 0.0f) {
+    return eMediaFeatureUnknown;
+  }
+
+  float actual;
+  if (feature.EqualsLiteral("width") ||
+      feature.EqualsLiteral("device-width")) {
+    actual = aPresContext->GetVisibleArea().width / appUnitsPerPx;
+  }
+  else if (feature.EqualsLiteral("height") ||
+           feature.EqualsLiteral("device-height")) {
+    actual = aPresContext->GetVisibleArea().height / appUnitsPerPx;
+  }
+  else if (feature.EqualsLiteral("color")) {
+    actual = 8.0f;
+  }
+  else if (feature.EqualsLiteral("monochrome")) {
+    actual = 0.0f;
+  }
+  else if (feature.EqualsLiteral("resolution")) {
+    actual = 96.0f;
+  }
+  else {
+    return eMediaFeatureUnknown;
+  }
+
+  if (!aExpr.mHasValue) {
+    // Boolean context, e.g. (color): true when the feature is non-zero.
+    return actual != 0.0f ? eMediaFeatureTrue : eMediaFeatureFalse;
+  }
+
+  PRBool matches;
+  if (isMin) {
+    matches = actual >= aExpr.mValue;
+  }
+  else if (isMax) {
+    matches = actual <= aExpr.mValue;
+  }
+  else {
+    matches = actual == aExpr.mValue;
+  }
+
+  return matches ? eMediaFeatureTrue : eMediaFeatureFalse;
+}
+
+PRBool
+nsMediaQuery::Matches(nsPresContext* aPresContext) const
+{
+  if (!mValid || !aPresContext) {
+    return PR_FALSE;
+  }
+
+  PRBool ok = PR_TRUE;
+  if (mHasType && mType &&
+      mType != aPresContext->Medium() &&
+      !mType->Equals(NS_LITERAL_STRING("all"))) {
+    ok = PR_FALSE;
+  }
+
+  for (PRUint32 i = 0; ok && i < mExpressions.Length(); ++i) {
+    nsMediaFeatureResult result =
+      EvaluateMediaExpression(mExpressions[i], aPresContext);
+    if (result == eMediaFeatureUnknown) {
+      // An unknown media feature makes the whole query invalid, so it does
+      // not match even when it is negated.
+      return PR_FALSE;
+    }
+    if (result == eMediaFeatureFalse) {
+      ok = PR_FALSE;
+    }
+  }
+
+  return mNegated ? !ok : ok;
+}
+
+void
+nsMediaQuery::ToString(nsAString& aResult) const
+{
+  aResult.Truncate();
+
+  if (mNegated) {
+    aResult.AppendLiteral("not ");
+  }
+  else if (mOnly) {
+    aResult.AppendLiteral("only ");
+  }
+
+  if (mHasType && mType) {
+    mType->ToString(aResult);
+  }
+
+  for (PRUint32 i = 0; i < mExpressions.Length(); ++i) {
+    const nsMediaExpression& expr = mExpressions[i];
+    if (i != 0 || mHasType) {
+      aResult.AppendLiteral(" and ");
+    }
+    aResult.AppendLiteral("(");
+    if (expr.mFeature.get()) {
+      expr.mFeature->ToString(aResult);
+    }
+    if (expr.mHasValue) {
+      aResult.AppendLiteral(": ");
+      char numBuf[32];
+      PR_snprintf(numBuf, sizeof(numBuf), "%g", (double)expr.mValue);
+      aResult.AppendASCII(numBuf);
+    }
+    aResult.AppendLiteral(")");
+  }
 }
 
 nsresult
@@ -834,14 +985,11 @@ nsMediaList::GetText(nsAString& aMediaText)
 {
   aMediaText.Truncate();
 
-  for (PRInt32 i = 0, i_end = mArray.Count(); i < i_end; ++i) {
-    nsIAtom* medium = mArray[i];
-    NS_ENSURE_TRUE(medium, NS_ERROR_FAILURE);
-
+  for (PRUint32 i = 0; i < mQueries.Length(); ++i) {
     nsAutoString buffer;
-    medium->ToString(buffer);
+    mQueries[i]->ToString(buffer);
     aMediaText.Append(buffer);
-    if (i + 1 < i_end) {
+    if (i + 1 < mQueries.Length()) {
       aMediaText.AppendLiteral(", ");
     }
   }
@@ -872,17 +1020,23 @@ nsMediaList::SetText(const nsAString& aMediaText)
 }
 
 /*
- * aMatch is true when we contain the desired medium or contain the
- * "all" medium or contain no media at all, which is the same as
- * containing "all"
+ * A media list matches when one of its queries matches; an empty list (no
+ * media attribute at all) matches everything, which is the same as "all".
  */
 PRBool
 nsMediaList::Matches(nsPresContext* aPresContext)
 {
-  if (-1 != mArray.IndexOf(aPresContext->Medium()) ||
-      -1 != mArray.IndexOf(nsLayoutAtoms::all))
+  if (mQueries.Length() == 0) {
     return PR_TRUE;
-  return mArray.Count() == 0;
+  }
+
+  for (PRUint32 i = 0; i < mQueries.Length(); ++i) {
+    if (mQueries[i]->Matches(aPresContext)) {
+      return PR_TRUE;
+    }
+  }
+
+  return PR_FALSE;
 }
 
 nsresult
@@ -894,14 +1048,88 @@ nsMediaList::SetStyleSheet(nsICSSStyleSheet *aSheet)
   return NS_OK;
 }
 
+void
+nsMediaList::NoteFeatures(nsMediaQuery* aQuery)
+{
+  if (!mCountedFeatures && aQuery && aQuery->mExpressions.Length() != 0) {
+    mCountedFeatures = PR_TRUE;
+    ++sListsWithFeatures;
+  }
+}
+
+nsresult
+nsMediaList::AppendQuery(nsMediaQuery* aQuery)
+{
+  if (!aQuery) {
+    return NS_ERROR_NULL_POINTER;
+  }
+  if (!mQueries.AppendElement(aQuery)) {
+    return NS_ERROR_OUT_OF_MEMORY;
+  }
+  NoteFeatures(aQuery);
+  return NS_OK;
+}
+
+nsresult
+nsMediaList::AppendAtom(nsIAtom* aMediumAtom)
+{
+  NS_ENSURE_ARG_POINTER(aMediumAtom);
+
+  nsMediaQuery* query = new nsMediaQuery();
+  if (!query) {
+    return NS_ERROR_OUT_OF_MEMORY;
+  }
+  query->mHasType = PR_TRUE;
+  query->mType = aMediumAtom;
+  if (NS_FAILED(AppendQuery(query))) {
+    delete query;
+    return NS_ERROR_OUT_OF_MEMORY;
+  }
+  return NS_OK;
+}
+
+void
+nsMediaList::Clear()
+{
+  for (PRUint32 i = 0; i < mQueries.Length(); ++i) {
+    delete mQueries[i];
+  }
+  mQueries.Clear();
+
+  if (mCountedFeatures) {
+    mCountedFeatures = PR_FALSE;
+    --sListsWithFeatures;
+  }
+}
+
 nsresult
 nsMediaList::Clone(nsMediaList** aResult)
 {
   nsRefPtr<nsMediaList> result = new nsMediaList();
   if (!result)
     return NS_ERROR_OUT_OF_MEMORY;
-  if (!result->mArray.AppendObjects(mArray))
-    return NS_ERROR_OUT_OF_MEMORY;
+
+  for (PRUint32 i = 0; i < mQueries.Length(); ++i) {
+    nsMediaQuery* src = mQueries[i];
+    nsMediaQuery* query = new nsMediaQuery();
+    if (!query) {
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+    query->mNegated = src->mNegated;
+    query->mOnly = src->mOnly;
+    query->mValid = src->mValid;
+    query->mHasType = src->mHasType;
+    query->mType = src->mType;
+    if (!query->mExpressions.AppendElements(src->mExpressions)) {
+      delete query;
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+    if (NS_FAILED(result->AppendQuery(query))) {
+      delete query;
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+  }
+
   NS_ADDREF(*aResult = result);
   return NS_OK;
 }
@@ -957,16 +1185,15 @@ nsMediaList::GetLength(PRUint32* aLength)
 {
   NS_ENSURE_ARG_POINTER(aLength);
 
-  *aLength = mArray.Count();
+  *aLength = mQueries.Length();
   return NS_OK;
 }
 
 NS_IMETHODIMP
 nsMediaList::Item(PRUint32 aIndex, nsAString& aReturn)
 {
-  PRInt32 index = aIndex;
-  if (0 <= index && index < Count()) {
-    MediumAt(aIndex)->ToString(aReturn);
+  if (aIndex < mQueries.Length()) {
+    mQueries[aIndex]->ToString(aReturn);
   } else {
     SetDOMStringToNull(aReturn);
   }
@@ -1014,18 +1241,26 @@ nsMediaList::Delete(const nsAString& aOldMedium)
   if (aOldMedium.IsEmpty())
     return NS_ERROR_DOM_NOT_FOUND_ERR;
 
-  nsCOMPtr<nsIAtom> old = do_GetAtom(aOldMedium);
+  nsAutoString lower(aOldMedium);
+  ToLowerCase(lower);
+  nsCOMPtr<nsIAtom> old = do_GetAtom(lower);
   NS_ENSURE_TRUE(old, NS_ERROR_OUT_OF_MEMORY);
 
-  PRInt32 indx = mArray.IndexOf(old);
-
-  if (indx < 0) {
-    return NS_ERROR_DOM_NOT_FOUND_ERR;
+  for (PRUint32 i = 0; i < mQueries.Length(); ++i) {
+    nsMediaQuery* query = mQueries[i];
+    if (query->mHasType && query->mType == old &&
+        query->mExpressions.Length() == 0) {
+      delete query;
+      mQueries.RemoveElementAt(i);
+      if (mCountedFeatures) {   // cannot happen with no expressions
+        mCountedFeatures = PR_FALSE;
+        --sListsWithFeatures;
+      }
+      return NS_OK;
+    }
   }
 
-  mArray.RemoveObjectAt(indx);
-
-  return NS_OK;
+  return NS_ERROR_DOM_NOT_FOUND_ERR;
 }
 
 nsresult
@@ -1034,18 +1269,23 @@ nsMediaList::Append(const nsAString& aNewMedium)
   if (aNewMedium.IsEmpty())
     return NS_ERROR_DOM_NOT_FOUND_ERR;
 
-  nsCOMPtr<nsIAtom> media = do_GetAtom(aNewMedium);
+  nsAutoString lower(aNewMedium);
+  ToLowerCase(lower);
+  nsCOMPtr<nsIAtom> media = do_GetAtom(lower);
   NS_ENSURE_TRUE(media, NS_ERROR_OUT_OF_MEMORY);
 
-  PRInt32 indx = mArray.IndexOf(media);
-
-  if (indx >= 0) {
-    mArray.RemoveObjectAt(indx);
+  for (PRUint32 i = 0; i < mQueries.Length(); ++i) {
+    nsMediaQuery* query = mQueries[i];
+    if (query->mHasType && query->mType == media &&
+        query->mExpressions.Length() == 0) {
+      // Re-appending a medium moves it to the end, like the old atom list.
+      delete query;
+      mQueries.RemoveElementAt(i);
+      break;
+    }
   }
 
-  mArray.AppendObject(media);
-
-  return NS_OK;
+  return AppendAtom(media);
 }
 
 // -------------------------------
@@ -1998,7 +2238,7 @@ EnumClearRuleCascades(void* aProcessor, void* aData)
   return PR_TRUE;
 }
 
-void 
+NS_IMETHODIMP
 nsCSSStyleSheet::ClearRuleCascades()
 {
   if (mRuleProcessors) {
@@ -2008,6 +2248,7 @@ nsCSSStyleSheet::ClearRuleCascades()
     nsCSSStyleSheet* parent = (nsCSSStyleSheet*)mParent;
     parent->ClearRuleCascades();
   }
+  return NS_OK;
 }
 
 nsresult

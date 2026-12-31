@@ -41,10 +41,50 @@
 #include "nsIDOMMediaList.h"
 #include "nsAString.h"
 #include "nsCOMArray.h"
+#include "nsCOMPtr.h"
+#include "nsTArray.h"
 #include "nsIAtom.h"
 class nsPresContext;
 class nsICSSStyleSheet;
 class nsCSSStyleSheet;
+
+/*
+ * A media query expression, e.g. (min-width: 300px) or (color).
+ * mFeature is the lowercased feature name; mValue is a length in CSS pixels,
+ * a number of bits (color, monochrome) or a resolution in dpi.
+ */
+struct nsMediaExpression {
+  nsMediaExpression() : mHasValue(PR_FALSE), mValue(0.0f) {}
+
+  // An atom, but one that has to be kept alive: dynamic atoms die with their
+  // last reference.
+  nsCOMPtr<nsIAtom> mFeature;
+  PRBool   mHasValue;
+  float    mValue;
+};
+
+/*
+ * One comma separated media query: [not | only] media-type [and (expr)]*
+ * A query that is not mValid (syntax error or unknown feature) never matches,
+ * even when it is negated.
+ */
+class nsMediaQuery {
+public:
+  nsMediaQuery()
+    : mNegated(PR_FALSE), mOnly(PR_FALSE), mValid(PR_TRUE),
+      mHasType(PR_FALSE) {}
+  ~nsMediaQuery() {}
+
+  PRBool Matches(nsPresContext* aPresContext) const;
+  void ToString(nsAString& aResult) const;
+
+  PRBool mNegated;
+  PRBool mOnly;      // "only": serialization only, no effect on matching
+  PRBool mValid;
+  PRBool mHasType;   // PR_FALSE: no media type given, i.e. "(min-width: 100px)"
+  nsCOMPtr<nsIAtom> mType;
+  nsTArray<nsMediaExpression> mExpressions;
+};
 
 class nsMediaList : public nsIDOMMediaList {
 public:
@@ -58,23 +98,30 @@ public:
   nsresult SetText(const nsAString& aMediaText);
   PRBool Matches(nsPresContext* aPresContext);
   nsresult SetStyleSheet(nsICSSStyleSheet* aSheet);
-  nsresult AppendAtom(nsIAtom* aMediumAtom) {
-    return mArray.AppendObject(aMediumAtom) ? NS_OK : NS_ERROR_OUT_OF_MEMORY;
-  }
+  nsresult AppendAtom(nsIAtom* aMediumAtom);
+  // Takes ownership of aQuery.
+  nsresult AppendQuery(nsMediaQuery* aQuery);
 
   nsresult Clone(nsMediaList** aResult);
 
-  PRInt32 Count() { return mArray.Count(); }
-  nsIAtom* MediumAt(PRInt32 aIndex) { return mArray[aIndex]; }
-  void Clear() { mArray.Clear(); }
+  PRInt32 Count() { return mQueries.Length(); }
+  void Clear();
+
+  // PR_TRUE when any live media list contains a feature query such as
+  // (min-width: 300px); used to skip the restyle on viewport changes
+  // otherwise.
+  static PRBool AnyFeatureQueries() { return sListsWithFeatures > 0; }
 
 protected:
   ~nsMediaList();
 
   nsresult Delete(const nsAString & aOldMedium);
   nsresult Append(const nsAString & aOldMedium);
+  void NoteFeatures(nsMediaQuery* aQuery);
 
-  nsCOMArray<nsIAtom> mArray;
+  nsTArray<nsMediaQuery*> mQueries;
+  PRBool                  mCountedFeatures;
+  static PRInt32          sListsWithFeatures;
   // not refcounted; sheet will let us know when it goes away
   // mStyleSheet is the sheet that needs to be dirtied when this medialist
   // changes

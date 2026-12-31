@@ -21,7 +21,7 @@
  *
  * Contributor(s):
  *   Travis Bogard <travis@netscape.com>
- *   Håkan Waara <hwaara@chello.se>
+ *   Hï¿½kan Waara <hwaara@chello.se>
  *
  * Alternatively, the contents of this file may be used under the terms of
  * either of the GNU General Public License Version 2 or later (the "GPL"),
@@ -371,6 +371,27 @@ nsSubDocumentFrame::Reflow(nsPresContext*          aPresContext,
     nsIViewManager* vm = mInnerView->GetViewManager();
     vm->MoveViewTo(mInnerView, offset.x, offset.y);
     vm->ResizeView(mInnerView, nsRect(0, 0, innerSize.width, innerSize.height), PR_TRUE);
+
+    // The subdocument doesn't always learn that its viewport got smaller
+    // (shrinking to zero, for one, never reaches its reflow), so tell it the
+    // new size here.  Media queries such as (max-width: 600px) depend on it.
+    if (mFrameLoader) {
+      nsCOMPtr<nsIDocShell> docShell;
+      if (NS_SUCCEEDED(mFrameLoader->GetDocShell(getter_AddRefs(docShell))) &&
+          docShell) {
+        nsCOMPtr<nsIPresShell> shell;
+        docShell->GetPresShell(getter_AddRefs(shell));
+        if (shell) {
+          nsPresContext* pc = shell->GetPresContext();
+          if (pc) {
+            nsRect newArea(0, 0, innerSize.width, innerSize.height);
+            if (pc->GetVisibleArea().Size() != newArea.Size()) {
+              pc->SetVisibleArea(newArea);
+            }
+          }
+        }
+      }
+    }
   }
 
   if (aDesiredSize.mComputeMEW) {   

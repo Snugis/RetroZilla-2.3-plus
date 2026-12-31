@@ -104,6 +104,13 @@ public:
 
   NS_IMETHOD  AddRuleProcessor(nsCSSRuleProcessor* aProcessor) = 0;
   NS_IMETHOD  DropRuleProcessor(nsCSSRuleProcessor* aProcessor) = 0;
+
+  /**
+   * Throw away the cached rule cascades: the results of media queries are
+   * baked into them, so they have to be rebuilt when the viewport (and with
+   * it a media query) changes.
+   */
+  NS_IMETHOD  ClearRuleCascades() = 0;
 };
 
 // e4431a5a-5bcb-4c68-80a0-408d34578f54

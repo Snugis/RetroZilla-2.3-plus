@@ -176,7 +176,7 @@ private:
 protected:
   virtual ~nsCSSStyleSheet();
 
-  void ClearRuleCascades();
+  NS_IMETHOD ClearRuleCascades();
 
   nsresult WillDirty();
   void     DidDirty();

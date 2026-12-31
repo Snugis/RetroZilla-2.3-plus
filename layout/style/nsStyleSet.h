@@ -187,6 +187,7 @@ class nsStyleSet
 
   nsresult AddDocStyleSheet(nsIStyleSheet* aSheet, nsIDocument* aDocument);
 
+  void     MediaFeatureValuesChanged();
   void     BeginUpdate();
   nsresult EndUpdate();
 

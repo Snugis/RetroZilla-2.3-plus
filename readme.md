@@ -93,18 +93,26 @@ the profile is created in `%APPDATA%\RetroZilla` on first start).
   and U+3000 stay part of a class name
 * `StyleSheet.href` is `null` for embedded style sheets and changing the text of a `<style>`
   element reparses the sheet
+* media queries: `and`-joined feature expressions (`min-width`, `max-width`, `min-height`,
+  `max-height`, `min-color`, `max-color`, `min-monochrome`, `max-monochrome`, `min-resolution`,
+  `max-resolution`, `min-device-width` / `min-device-height` and their `max-` and boolean forms),
+  `not` and `only`, comma separated query lists, and the invalid-query rules (`@media (bogus), all`
+  matches, `@media all and (bogus)` does not). Lengths are accepted in `px`, `em`, `ex`, `in`,
+  `cm`, `mm`, `pt`, `pc`, resolutions in `dpi`, `dpcm` and `dppx`. They work in `@media` rules,
+  `@import` and in the `media` attribute of `<style>` / `<link>`, and are re-evaluated when the
+  viewport changes (window resize, an iframe being resized from script)
 
 ## Test results
 
-* Acid3 (<http://acid3.acidtests.org/>): **80 / 100** (70 / 100 before the DOM/CSS conformance
+* Acid3 (<http://acid3.acidtests.org/>): **81 / 100** (70 / 100 before the DOM/CSS conformance
   fixes; the remaining failures are DOM Range, DOM Traversal (`createNodeIterator`), event
-  capture, media queries, SVG, XML well-formedness and HTML5 tree construction)
+  capture, SVG, XML well-formedness and HTML5 tree construction)
 * CSS3 Selectors Test (<https://tools.css3.info/selectors-test/test.html>):
   **41 of 41 selectors passed, 0 buggy, 0 unsupported - 574 of 574 checks**
 * local test pages used during development (not part of the source tree): ES6 syntax and
-  standard library (92 checks), `Promise`/`fetch` (27), Acid3 conformance fixes (41),
-  Selectors API, DOM API, `rem`, `border-radius`, window shims (21), plus xpcshell suites for
-  the JavaScript engine
+  standard library (92 checks), `Promise`/`fetch` (27), media queries (45), Acid3 conformance
+  fixes (41), Selectors API, DOM API, `rem`, `border-radius`, window shims (21), plus xpcshell
+  suites for the JavaScript engine
 
 ## Building
 

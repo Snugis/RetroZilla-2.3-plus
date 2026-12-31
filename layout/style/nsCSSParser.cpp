@@ -196,6 +196,7 @@ protected:
   PRBool GatherURL(nsresult& aErrorCode, nsString& aURL);
   PRBool GatherMedia(nsresult& aErrorCode, nsMediaList* aMedia,
                      PRUnichar aStopSymbol);
+  PRBool ParseMediaExpression(nsresult& aErrorCode, nsMediaQuery* aQuery);
   PRBool ProcessImport(nsresult& aErrorCode,
                        const nsString& aURLSpec,
                        nsMediaList* aMedia,
@@ -1017,36 +1018,10 @@ CSSParserImpl::ParseMediaList(const nsSubstring& aBuffer,
 
   if (aHTMLMode) {
     mHTMLMediaMode = PR_TRUE;
-
-    // XXXldb We need to make the scanner not skip CSS comments!  (Or
-    // should we?)
-
-    // Follow the parsing rules in 
-    // http://www.w3.org/TR/1999/REC-html401-19991224/types.html#type-media-descriptors
-
-    for (PRUint32 sub = 0, sub_end; sub < aBuffer.Length(); sub = sub_end + 1) {
-      sub_end = aBuffer.FindChar(PRUnichar(','), sub);
-      if (sub_end == PRUint32(kNotFound))
-        sub_end = aBuffer.Length();
-
-      PRUint32 parse_start, parse_end;
-      for (parse_start = sub;
-           parse_start < sub_end && nsCRT::IsAsciiSpace(aBuffer[parse_start]);
-           ++parse_start)
-        ;
-
-      for (parse_end = parse_start;
-           parse_end < sub_end &&
-           (nsCRT::IsAsciiAlpha(aBuffer[parse_end]) ||
-            nsCRT::IsAsciiDigit(aBuffer[parse_end]) ||
-            aBuffer[parse_end] == PRUnichar('-'));
-           ++parse_end)
-        ;
-
-      DoParseMediaList(Substring(aBuffer, parse_start, parse_end - parse_start),
-                       aURL, aLineNumber, aMediaList);
-    }
-
+    // Media attributes used to be limited to a comma separated list of medium
+    // names (HTML4); web pages rely on media queries there too now, so they go
+    // through the same parser as "@media".
+    rv = DoParseMediaList(aBuffer, aURL, aLineNumber, aMediaList);
     mHTMLMediaMode = PR_FALSE;
   } else {
     rv = DoParseMediaList(aBuffer, aURL, aLineNumber, aMediaList);
@@ -1359,43 +1334,265 @@ PRBool CSSParserImpl::GatherURL(nsresult& aErrorCode, nsString& aURL)
   return PR_FALSE;
 }
 
+/*
+ * Parses "( feature [: value] )" of a media query; the '(' is already
+ * consumed.  Lengths are converted to CSS pixels (1em is the initial font
+ * size, 16px), resolutions to dpi.
+ */
+PRBool
+CSSParserImpl::ParseMediaExpression(nsresult& aErrorCode, nsMediaQuery* aQuery)
+{
+  if (!GetToken(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+  if (eCSSToken_Ident != mToken.mType) {
+    UngetToken();
+    return PR_FALSE;
+  }
+
+  nsAutoString feature(mToken.mIdent);
+  ToLowerCase(feature);
+  nsCOMPtr<nsIAtom> featureAtom = do_GetAtom(feature);
+  if (!featureAtom) {
+    aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+    return PR_FALSE;
+  }
+
+  if (!GetToken(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+
+  nsMediaExpression expr;
+  expr.mFeature = featureAtom;
+
+  if (mToken.IsSymbol(')')) {
+    expr.mHasValue = PR_FALSE;
+  }
+  else if (mToken.IsSymbol(':')) {
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      return PR_FALSE;
+    }
+
+    float value = 0.0f;
+    PRBool ok = PR_FALSE;
+    if (eCSSToken_Number == mToken.mType) {
+      // Unitless numbers: color/monochrome in bits.
+      value = mToken.mNumber;
+      ok = PR_TRUE;
+    }
+    else if (eCSSToken_Dimension == mToken.mType) {
+      nsAutoString unit(mToken.mIdent);
+      ToLowerCase(unit);
+      if (unit.EqualsLiteral("px")) {
+        value = mToken.mNumber;                       ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("em")) {
+        value = mToken.mNumber * 16.0f;               ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("ex")) {
+        value = mToken.mNumber * 8.0f;                ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("in")) {
+        value = mToken.mNumber * 96.0f;               ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("cm")) {
+        value = mToken.mNumber * (96.0f / 2.54f);     ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("mm")) {
+        value = mToken.mNumber * (96.0f / 25.4f);     ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("pt")) {
+        value = mToken.mNumber * (96.0f / 72.0f);     ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("pc")) {
+        value = mToken.mNumber * 16.0f;               ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("dpi")) {
+        value = mToken.mNumber;                       ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("dpcm")) {
+        value = mToken.mNumber * 2.54f;               ok = PR_TRUE;
+      } else if (unit.EqualsLiteral("dppx")) {
+        value = mToken.mNumber * 96.0f;               ok = PR_TRUE;
+      }
+    }
+
+    if (!ok) {
+      return PR_FALSE;
+    }
+
+    expr.mHasValue = PR_TRUE;
+    expr.mValue = value;
+
+    if (!GetToken(aErrorCode, PR_TRUE) || !mToken.IsSymbol(')')) {
+      return PR_FALSE;
+    }
+  }
+  else {
+    return PR_FALSE;
+  }
+
+  if (!aQuery->mExpressions.AppendElement(expr)) {
+    aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+    return PR_FALSE;
+  }
+
+  return PR_TRUE;
+}
+
+/*
+ * Gathers a media query list:
+ *   query [, query]*
+ *   query := [not | only]? ( media-type [and (expr)]* | (expr) [and (expr)]* )
+ * A query that doesn't parse (or uses an unknown feature) is kept in the list
+ * marked invalid, so it never matches but the queries after it still do
+ * ("@media (bogus), all" matches).
+ */
 PRBool CSSParserImpl::GatherMedia(nsresult& aErrorCode,
                                   nsMediaList* aMedia,
                                   PRUnichar aStopSymbol)
 {
   for (;;) {
-    if (!GetToken(aErrorCode, PR_TRUE)) {
-      REPORT_UNEXPECTED_EOF(PEGatherMediaEOF);
-      break;
-    }
-    if (eCSSToken_Ident != mToken.mType) {
-      REPORT_UNEXPECTED_TOKEN(PEGatherMediaNotIdent);
-      UngetToken();
-      break;
-    }
-    ToLowerCase(mToken.mIdent);  // case insensitive from CSS - must be lower cased
-    nsCOMPtr<nsIAtom> medium = do_GetAtom(mToken.mIdent);
-    aMedia->AppendAtom(medium);
-
-    if (!GetToken(aErrorCode, PR_TRUE)) {
-      if (aStopSymbol == PRUnichar(0))
-        return PR_TRUE;
-      REPORT_UNEXPECTED_EOF(PEGatherMediaEOF);
-      break;
+    nsMediaQuery* query = new nsMediaQuery();
+    if (!query) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      return PR_FALSE;
     }
 
-    if (eCSSToken_Symbol == mToken.mType &&
-        mToken.mSymbol == aStopSymbol) {
+    PRBool valid = PR_TRUE;
+    PRBool atComma = PR_FALSE;
+    PRBool atStop = PR_FALSE;
+    PRBool atEOF = PR_FALSE;
+    PRBool emptyEnd = PR_FALSE;
+
+    // --- start of a query: [not|only] type | (expression) ---
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      atEOF = PR_TRUE;
+      emptyEnd = PR_TRUE;
+    }
+    else if (eCSSToken_Symbol == mToken.mType && mToken.mSymbol == aStopSymbol) {
+      // e.g. "@media {" or a trailing comma before the stop symbol
+      atStop = PR_TRUE;
+      emptyEnd = PR_TRUE;
+    }
+    else if (eCSSToken_Ident == mToken.mType) {
+      nsAutoString ident(mToken.mIdent);
+      ToLowerCase(ident);
+      if (ident.EqualsLiteral("not") || ident.EqualsLiteral("only")) {
+        query->mNegated = ident.EqualsLiteral("not");
+        query->mOnly = ident.EqualsLiteral("only");
+        if (!GetToken(aErrorCode, PR_TRUE)) {
+          atEOF = PR_TRUE;
+          valid = PR_FALSE;
+        }
+        else if (eCSSToken_Ident == mToken.mType) {
+          nsAutoString type(mToken.mIdent);
+          ToLowerCase(type);
+          query->mType = do_GetAtom(type);
+          query->mHasType = PR_TRUE;
+          if (!query->mType) {
+            aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+            delete query;
+            return PR_FALSE;
+          }
+        }
+        else {
+          valid = PR_FALSE;
+        }
+      }
+      else {
+        query->mType = do_GetAtom(ident);
+        query->mHasType = PR_TRUE;
+        if (!query->mType) {
+          aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+          delete query;
+          return PR_FALSE;
+        }
+      }
+    }
+    else if (eCSSToken_Symbol == mToken.mType && mToken.mSymbol == '(') {
+      // No media type: implies "all" (plus the negation, if any)
+      query->mHasType = PR_FALSE;
+      if (!ParseMediaExpression(aErrorCode, query)) {
+        valid = PR_FALSE;
+      }
+    }
+    else {
+      valid = PR_FALSE;
+    }
+
+    // --- "and (expression)" and the terminator: ',', stop symbol or EOF ---
+    while (valid && !atEOF) {
+      if (!GetToken(aErrorCode, PR_TRUE)) {
+        atEOF = PR_TRUE;
+        break;
+      }
+      if (eCSSToken_Ident == mToken.mType) {
+        nsAutoString ident(mToken.mIdent);
+        ToLowerCase(ident);
+        if (!ident.EqualsLiteral("and")) {
+          valid = PR_FALSE;
+          break;
+        }
+        if (!GetToken(aErrorCode, PR_TRUE) ||
+            eCSSToken_Symbol != mToken.mType || mToken.mSymbol != '(' ||
+            !ParseMediaExpression(aErrorCode, query)) {
+          valid = PR_FALSE;
+          break;
+        }
+        continue;
+      }
+      if (eCSSToken_Symbol == mToken.mType) {
+        if (mToken.mSymbol == ',') {
+          atComma = PR_TRUE;
+          break;
+        }
+        if (mToken.mSymbol == aStopSymbol) {
+          atStop = PR_TRUE;
+          break;
+        }
+      }
+      valid = PR_FALSE;
+      break;
+    }
+
+    if (!valid) {
+      // Skip the rest of the broken query: everything up to the next comma or
+      // the stop symbol.
+      while (!atComma && !atStop && !atEOF && GetToken(aErrorCode, PR_TRUE)) {
+        if (eCSSToken_Symbol == mToken.mType) {
+          if (mToken.mSymbol == ',') {
+            atComma = PR_TRUE;
+          }
+          else if (mToken.mSymbol == aStopSymbol) {
+            atStop = PR_TRUE;
+          }
+        }
+      }
+      if (!atComma && !atStop) {
+        atEOF = PR_TRUE;
+      }
+      query->mValid = PR_FALSE;
+    }
+
+    if (atStop) {
+      // leave the stop symbol for the caller
       UngetToken();
+    }
+
+    if (emptyEnd) {
+      delete query;
+    }
+    else if (NS_FAILED(aMedia->AppendQuery(query))) {
+      delete query;
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      return PR_FALSE;
+    }
+
+    if (atComma) {
+      continue;
+    }
+    if (atStop) {
       return PR_TRUE;
-    } else if (eCSSToken_Symbol != mToken.mType ||
-               mToken.mSymbol != ',') {
-      REPORT_UNEXPECTED_TOKEN(PEGatherMediaNotComma);
-      UngetToken();
-      break;
     }
+    if (aStopSymbol == PRUnichar(0)) {
+      return PR_TRUE;      // media list at the end of the buffer
+    }
+
+    REPORT_UNEXPECTED_EOF(PEGatherMediaEOF);
+    return PR_FALSE;
   }
-  return PR_FALSE;
 }
 
 // Parse a CSS2 import rule: "@import STRING | URL [medium [, medium]]"

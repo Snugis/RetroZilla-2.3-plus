@@ -37,6 +37,7 @@
 #include "nsCOMPtr.h"
 #include "nsPresContext.h"
 #include "nsIPresShell.h"
+#include "../style/nsIMediaList.h"
 #include "nsILinkHandler.h"
 #include "nsIDocShellTreeItem.h"
 #include "nsIDocShell.h"
@@ -1336,6 +1337,26 @@ NS_NewPresContext(nsPresContext::nsPresContextType aType,
 
   NS_ADDREF(*aInstancePtrResult = context);
   return NS_OK;
+}
+
+/*
+ * Media query features like (max-width: 600px) depend on the viewport, so a
+ * size change has to restyle the document.  The restyle is skipped when no
+ * media list in the process uses a feature query.
+ */
+void
+nsPresContext::SetVisibleArea(const nsRect& r)
+{
+  PRBool sizeChanged = (r.width != mVisibleArea.width ||
+                        r.height != mVisibleArea.height);
+  mVisibleArea = r;
+
+  if (sizeChanged && mShell && nsMediaList::AnyFeatureQueries()) {
+    // The media query results are baked into the rule cascades, so they have
+    // to be rebuilt before the document is restyled.
+    mShell->StyleSet()->MediaFeatureValuesChanged();
+    mShell->ReconstructStyleData();
+  }
 }
 
 #ifdef MOZ_REFLOW_PERF

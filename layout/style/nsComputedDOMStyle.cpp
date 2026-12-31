@@ -302,6 +302,17 @@ nsComputedDOMStyle::GetPropertyCSSValue(const nsAString& aPropertyName,
   // presshell.  Also note that we want to flush the style on the document
   // we're computing style in, not on the document mContent is in -- the two
   // may be different.
+
+  // A subdocument's viewport is the size of its frame, and that is only known
+  // after the ancestor documents are laid out.  Media queries like
+  // (max-width: 600px) depend on the viewport, so flush the ancestors' layout
+  // first (e.g. after an iframe was resized from script).
+  for (nsIDocument* parentDoc = document->GetParentDocument();
+       parentDoc;
+       parentDoc = parentDoc->GetParentDocument()) {
+    parentDoc->FlushPendingNotifications(Flush_Layout);
+  }
+
   document->FlushPendingNotifications(Flush_Style);
 
   nsIPresShell* presShell = document->GetShellAt(0);
