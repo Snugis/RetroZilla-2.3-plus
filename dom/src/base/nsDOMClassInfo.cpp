@@ -5938,6 +5938,37 @@ ShimProp(JSContext *cx, JSObject *obj, const char *name, jsval v)
                              JSPROP_ENUMERATE) != JS_FALSE;
 }
 
+/*
+ * performance object: a factory function captures the start time in a
+ * closure, so now() returns milliseconds since the page started (and matches
+ * the timestamps handed to requestAnimationFrame callbacks).
+ */
+static JSObject *
+ShimPerformance(JSContext *cx, JSObject *scope)
+{
+  static const char kPerfSrc[] =
+    "var t0 = Date.now();"
+    "return { now: function () { return Date.now() - t0; },"
+    "         timing: { navigationStart: t0, loadEventEnd: t0 } };";
+  JSFunction *fac = ::JS_CompileFunction(cx, scope, "performanceFactory", 0,
+                                         nsnull, kPerfSrc, strlen(kPerfSrc),
+                                         "window-shims", 1);
+  jsval v;
+
+  if (!fac) {
+    ::JS_ClearPendingException(cx);
+    return nsnull;
+  }
+  if (!::JS_CallFunctionValue(cx, scope,
+                              OBJECT_TO_JSVAL(::JS_GetFunctionObject(fac)),
+                              0, nsnull, &v) ||
+      !JSVAL_IS_OBJECT(v)) {
+    ::JS_ClearPendingException(cx);
+    return nsnull;
+  }
+  return JSVAL_TO_OBJECT(v);
+}
+
 static PRBool
 IsWindowShimName(JSString *str)
 {
@@ -5986,7 +6017,7 @@ DefineWindowShims(JSContext *cx, JSObject *obj)
   static const char *kCancelArgs[] = { "id" };
   static const char kNowSrc[] = "return Date.now();";
   static const char kRafSrc[] =
-    "return setTimeout(function () { cb(Date.now()); }, 16);";
+    "return setTimeout(function () { cb(performance.now()); }, 16);";
   static const char kCancelSrc[] = "return clearTimeout(id);";
   PRBool doSecurityCheckInAddProperty =
     nsDOMClassInfo::sDoSecurityCheckInAddProperty;
@@ -6020,21 +6051,23 @@ DefineWindowShims(JSContext *cx, JSObject *obj)
     goto done;
   }
 
-  /* performance */
-  o = ::JS_NewObject(cx, nsnull, nsnull, nsnull);
-  if (!o) {
-    goto done;
-  }
-  fnObj = ShimFunction(cx, obj, "now", 0, nsnull, kNowSrc, ShimNoop);
-  if (!fnObj || !ShimProp(cx, o, "now", OBJECT_TO_JSVAL(fnObj))) {
-    goto done;
-  }
-  fnObj = ::JS_NewObject(cx, nsnull, nsnull, nsnull);
-  if (!fnObj || !ShimProp(cx, o, "timing", OBJECT_TO_JSVAL(fnObj))) {
-    goto done;
-  }
-  if (!ShimProp(cx, obj, "performance", OBJECT_TO_JSVAL(o))) {
-    goto done;
+  /* performance: now() is relative to the moment the shims were installed */
+  o = ShimPerformance(cx, obj);
+  if (o) {
+    if (!ShimProp(cx, obj, "performance", OBJECT_TO_JSVAL(o))) {
+      goto done;
+    }
+  } else {
+    /* Fallback: plain object with an absolute now(). */
+    o = ::JS_NewObject(cx, nsnull, nsnull, nsnull);
+    if (!o) {
+      goto done;
+    }
+    fnObj = ShimFunction(cx, obj, "now", 0, nsnull, kNowSrc, ShimNoop);
+    if (!fnObj || !ShimProp(cx, o, "now", OBJECT_TO_JSVAL(fnObj)) ||
+        !ShimProp(cx, obj, "performance", OBJECT_TO_JSVAL(o))) {
+      goto done;
+    }
   }
 
   /* requestAnimationFrame / cancelAnimationFrame */
