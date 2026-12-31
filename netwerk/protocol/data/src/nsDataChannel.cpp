@@ -178,6 +178,20 @@ nsDataChannel::ParseData() {
     PRUint32 dataLen;
     dataLen = nsUnescapeCount(dataBuffer);
     if (lBase64) {
+        // The payload may contain whitespace either literally or as %20, %09,
+        // %0A, %0D and %0C escapes, which only show up here, after unescaping.
+        // PL_Base64Decode() chokes on those, so drop them now.
+        char *src = dataBuffer;
+        char *dst = dataBuffer;
+        char *end = dataBuffer + dataLen;
+        while (src < end) {
+            char c = *src++;
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\f') {
+                *dst++ = c;
+            }
+        }
+        dataLen = dst - dataBuffer;
+
         *base64 = ';';
         PRInt32 resultLen = 0;
         if (dataLen >= 1 && dataBuffer[dataLen-1] == '=') {
