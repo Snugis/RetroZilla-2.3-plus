@@ -51,6 +51,9 @@
 #include "nsIEventStateManager.h"
 #include "nsContentList.h"
 #include "nsICSSStyleRule.h"
+#include "nsIStyleSheetLinkingElement.h"
+#include "nsITextContent.h"
+#include "nsIDOMHTMLDocument.h"
 #include "nsIObserver.h"
 #include "nsIBaseWindow.h"
 #include "nsIDocShell.h"
@@ -2475,6 +2478,16 @@ nsDocument::CharacterDataChanged(nsIContent* aContent, PRBool aAppend)
 {
   NS_ABORT_IF_FALSE(aContent, "Null content!");
 
+  // The text of an inline style sheet may have been changed: let the style
+  // (or link) element reparse its content (Acid3 test 72).
+  nsIContent* parent = aContent->GetParent();
+  if (parent && parent->IsContentOfType(nsIContent::eELEMENT)) {
+    nsCOMPtr<nsIStyleSheetLinkingElement> link = do_QueryInterface(parent);
+    if (link) {
+      link->UpdateStyleSheet(nsnull, nsnull);
+    }
+  }
+
   NS_DOCUMENT_NOTIFY_OBSERVERS(CharacterDataChanged, (this, aContent, aAppend));
 }
 
@@ -3329,6 +3342,58 @@ NS_IMETHODIMP
 nsDocument::GetTitle(nsAString& aTitle)
 {
   aTitle.Assign(mDocumentTitle);
+
+  if (mDocumentTitle.IsEmpty()) {
+   // The title isn't set by a parser (a document created through the DOM, or
+   // an XHTML document whose <title> was added or changed afterwards): look
+   // for the first <title> element in <head> (Acid3 test 98).  Plain HTML
+   // documents keep their old behaviour, their title comes from the parser.
+   nsCOMPtr<nsIDOMDocument> domDoc;
+   nsCOMPtr<nsIDOMHTMLDocument> htmlDoc;
+   if (NS_SUCCEEDED(QueryInterface(NS_GET_IID(nsIDOMDocument), getter_AddRefs(domDoc))) && domDoc) {
+     htmlDoc = do_QueryInterface(domDoc);
+   }
+
+   if (!htmlDoc) {
+    nsIContent* root = GetRootContent();
+    if (root && root->Tag() == nsHTMLAtoms::html &&
+        (root->GetNameSpaceID() == kNameSpaceID_None ||
+         root->GetNameSpaceID() == kNameSpaceID_XHTML)) {
+      PRInt32 rootCount = root->GetChildCount();
+      for (PRInt32 i = 0; i < rootCount && aTitle.IsEmpty(); ++i) {
+        nsIContent* head = root->GetChildAt(i);
+        if (!head || head->Tag() != nsHTMLAtoms::head ||
+            (head->GetNameSpaceID() != kNameSpaceID_None &&
+             head->GetNameSpaceID() != kNameSpaceID_XHTML)) {
+          continue;
+        }
+
+        PRInt32 headCount = head->GetChildCount();
+        for (PRInt32 j = 0; j < headCount; ++j) {
+          nsIContent* title = head->GetChildAt(j);
+          if (!title || title->Tag() != nsHTMLAtoms::title ||
+              (title->GetNameSpaceID() != kNameSpaceID_None &&
+               title->GetNameSpaceID() != kNameSpaceID_XHTML)) {
+            continue;
+          }
+
+          PRInt32 titleCount = title->GetChildCount();
+          for (PRInt32 k = 0; k < titleCount; ++k) {
+            nsIContent* text = title->GetChildAt(k);
+            if (text && text->IsContentOfType(nsIContent::eTEXT)) {
+              nsCOMPtr<nsITextContent> textContent = do_QueryInterface(text);
+              if (textContent) {
+                textContent->AppendTextTo(aTitle);
+              }
+            }
+          }
+          break;
+        }
+      }
+    }
+   }
+  }
+
   // Make sure not to return null from this method even if
   // mDocumentTitle is void.
   aTitle.SetIsVoid(PR_FALSE);

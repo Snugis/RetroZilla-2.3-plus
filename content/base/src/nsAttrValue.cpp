@@ -211,11 +211,28 @@ nsAttrValue::SetTo(const nsAttrValue& aOther)
       SetTo(otherCont->mCSSStyleRule);
       break;
     }
+    case eEnum:
+    {
+      if (EnsureEmptyMiscContainer()) {
+        MiscContainer* cont = GetMiscContainer();
+        cont->mInteger = otherCont->mInteger;
+        cont->mType = eEnum;
+        if (otherCont->mStringBuf) {
+          otherCont->mStringBuf->AddRef();
+          cont->mStringBuf = otherCont->mStringBuf;
+        }
+      }
+      break;
+    }
     case eAtomArray:
     {
       if (!EnsureEmptyAtomArray() ||
           !GetAtomArrayValue()->AppendObjects(*otherCont->mAtomArray)) {
         Reset();
+      }
+      else if (otherCont->mStringBuf) {
+        otherCont->mStringBuf->AddRef();
+        GetMiscContainer()->mStringBuf = otherCont->mStringBuf;
       }
       break;
     }
@@ -343,6 +360,14 @@ nsAttrValue::ToString(nsAString& aResult) const
     }
     case eEnum:
     {
+      if (BaseType() == eOtherBase) {
+        nsStringBuffer* str = GetMiscContainer()->mStringBuf;
+        if (str) {
+          str->ToString(str->StorageSize()/sizeof(PRUnichar) - 1, aResult);
+          break;
+        }
+      }
+
       PRInt16 val = GetEnumValue();
       EnumTable* table = NS_STATIC_CAST(EnumTable*, sEnumTableArray->
           FastElementAt(GetIntInternal() & NS_ATTRVALUE_ENUMTABLEINDEX_MASK));
@@ -381,6 +406,12 @@ nsAttrValue::ToString(nsAString& aResult) const
     case eAtomArray:
     {
       MiscContainer* cont = GetMiscContainer();
+      if (cont->mStringBuf) {
+        nsStringBuffer* str = cont->mStringBuf;
+        str->ToString(str->StorageSize()/sizeof(PRUnichar) - 1, aResult);
+        break;
+      }
+
       PRInt32 count = cont->mAtomArray->Count();
       if (count) {
         cont->mAtomArray->ObjectAt(0)->ToString(aResult);
@@ -514,6 +545,10 @@ nsAttrValue::HashValue() const
     {
       return NS_PTR_TO_INT32(cont->mCSSStyleRule);
     }
+    case eEnum:
+    {
+      return cont->mInteger;
+    }
     case eAtomArray:
     {
       PRUint32 retval = 0;
@@ -541,6 +576,13 @@ PRBool
 nsAttrValue::Equals(const nsAttrValue& aOther) const
 {
   if (BaseType() != aOther.BaseType()) {
+    // An enum that has to remember its original string lives in a
+    // MiscContainer, so it looks different from the same enum stored in
+    // mBits.  The values themselves are still equal.
+    if (Type() == eEnum && aOther.Type() == eEnum) {
+      return GetEnumValue() == aOther.GetEnumValue();
+    }
+
     return PR_FALSE;
   }
 
@@ -594,6 +636,10 @@ nsAttrValue::Equals(const nsAttrValue& aOther) const
       }
       return PR_TRUE;
     }
+    case eEnum:
+    {
+      return thisCont->mInteger == otherCont->mInteger;
+    }
 #ifdef MOZ_SVG
     case eSVGValue:
     {
@@ -619,6 +665,14 @@ nsAttrValue::ParseAtom(const nsAString& aValue)
   }
 }
 
+// HTML white space: space, tab, LF, FF and CR.  nsCRT::IsAsciiSpace() doesn't
+// know about form feed, which HTML (and Acid3 test 33) treats as a separator.
+static inline PRBool IsClassWhitespace(PRUnichar aChar)
+{
+  return aChar == ' ' || aChar == '\t' || aChar == '\n' || aChar == '\f' ||
+         aChar == '\r';
+}
+
 void
 nsAttrValue::ParseAtomArray(const nsAString& aValue)
 {
@@ -626,8 +680,29 @@ nsAttrValue::ParseAtomArray(const nsAString& aValue)
   aValue.BeginReading(iter);
   aValue.EndReading(end);
 
+  // A whitespace separated list is stored as an atom array.  When the value
+  // isn't in the canonical form (leading, trailing or repeated whitespace)
+  // the original string has to be remembered as well, since getAttribute()
+  // and className must return it the way it was set.
+  PRBool keepString = PR_FALSE;
+  {
+    const PRUnichar* p = aValue.BeginReading();
+    const PRUnichar* e = aValue.EndReading();
+    if (p != e && (IsClassWhitespace(*p) || IsClassWhitespace(*(e - 1)))) {
+      keepString = PR_TRUE;
+    }
+    else {
+      for (; p + 1 < e; ++p) {
+        if (IsClassWhitespace(*p) && IsClassWhitespace(*(p + 1))) {
+          keepString = PR_TRUE;
+          break;
+        }
+      }
+    }
+  }
+
   // skip initial whitespace
-  while (iter != end && nsCRT::IsAsciiSpace(*iter)) {
+  while (iter != end && IsClassWhitespace(*iter)) {
     ++iter;
   }
 
@@ -641,7 +716,7 @@ nsAttrValue::ParseAtomArray(const nsAString& aValue)
   // get first - and often only - atom
   do {
     ++iter;
-  } while (iter != end && !nsCRT::IsAsciiSpace(*iter));
+  } while (iter != end && !IsClassWhitespace(*iter));
 
   nsCOMPtr<nsIAtom> classAtom = do_GetAtom(Substring(start, iter));
   if (!classAtom) {
@@ -650,11 +725,11 @@ nsAttrValue::ParseAtomArray(const nsAString& aValue)
   }
 
   // skip whitespace
-  while (iter != end && nsCRT::IsAsciiSpace(*iter)) {
+  while (iter != end && IsClassWhitespace(*iter)) {
     ++iter;
   }
 
-  if (iter == end) {
+  if (iter == end && !keepString) {
     // we only found one classname so don't bother storing a list
     ResetIfSet();
     nsIAtom* atom = nsnull;
@@ -675,12 +750,12 @@ nsAttrValue::ParseAtomArray(const nsAString& aValue)
   }
 
   // parse the rest of the classnames
-  do {
+  while (iter != end) {
     start = iter;
 
     do {
       ++iter;
-    } while (iter != end && !nsCRT::IsAsciiSpace(*iter));
+    } while (iter != end && !IsClassWhitespace(*iter));
 
     classAtom = do_GetAtom(Substring(start, iter));
 
@@ -690,10 +765,14 @@ nsAttrValue::ParseAtomArray(const nsAString& aValue)
     }
 
     // skip whitespace
-    while (iter != end && nsCRT::IsAsciiSpace(*iter)) {
+    while (iter != end && IsClassWhitespace(*iter)) {
       ++iter;
     }
-  } while (iter != end);
+  }
+
+  if (keepString) {
+    SetMiscString(aValue);
+  }
 
   return;
 }
@@ -741,7 +820,24 @@ nsAttrValue::ParseEnumValue(const nsAString& aValue,
       PRInt32 value = (aTable->value << NS_ATTRVALUE_ENUMTABLEINDEX_BITS) +
                       index;
 
-      SetIntValueAndType(value, eEnum);
+      if (!aValue.EqualsASCII(aTable->tag)) {
+        // The value isn't spelled the way the table spells it (e.g.
+        // type="HIDDEN"): keep the original string around so that
+        // getAttribute() returns what the page set.
+        if (EnsureEmptyMiscContainer()) {
+          MiscContainer* cont = GetMiscContainer();
+          cont->mInteger = value;
+          cont->mType = eEnum;
+          SetMiscString(aValue);
+        }
+        else {
+          SetIntValueAndType(value, eEnum);
+        }
+      }
+      else {
+        SetIntValueAndType(value, eEnum);
+      }
+
       NS_ASSERTION(GetEnumValue() == aTable->value,
                    "failed to store enum properly");
 
@@ -884,6 +980,12 @@ nsAttrValue::EnsureEmptyMiscContainer()
   MiscContainer* cont;
   if (BaseType() == eOtherBase) {
     cont = GetMiscContainer();
+
+    if (cont->mStringBuf) {
+      cont->mStringBuf->Release();
+      cont->mStringBuf = nsnull;
+    }
+
     switch (cont->mType) {
       case eCSSStyleRule:
       {
@@ -914,6 +1016,8 @@ nsAttrValue::EnsureEmptyMiscContainer()
     cont = new MiscContainer;
     NS_ENSURE_TRUE(cont, PR_FALSE);
 
+    cont->mStringBuf = nsnull;
+
     SetPtrValueAndType(cont, eOtherBase);
   }
 
@@ -923,11 +1027,49 @@ nsAttrValue::EnsureEmptyMiscContainer()
   return PR_TRUE;
 }
 
+void
+nsAttrValue::SetMiscString(const nsAString& aValue)
+{
+  MiscContainer* cont = GetMiscContainer();
+  if (cont->mStringBuf) {
+    cont->mStringBuf->Release();
+    cont->mStringBuf = nsnull;
+  }
+
+  PRUint32 len = aValue.Length();
+  if (!len) {
+    return;
+  }
+
+  nsStringBuffer* buf = nsStringBuffer::FromString(aValue);
+  if (buf && (buf->StorageSize()/sizeof(PRUnichar) - 1) == len) {
+    buf->AddRef();
+    cont->mStringBuf = buf;
+    return;
+  }
+
+  buf = nsStringBuffer::Alloc((len + 1) * sizeof(PRUnichar));
+  if (!buf) {
+    return;
+  }
+
+  PRUnichar *data = NS_STATIC_CAST(PRUnichar*, buf->Data());
+  CopyUnicodeTo(aValue, 0, data, len);
+  data[len] = PRUnichar(0);
+
+  cont->mStringBuf = buf;
+}
+
 PRBool
 nsAttrValue::EnsureEmptyAtomArray()
 {
   if (Type() == eAtomArray) {
+    MiscContainer* cont = GetMiscContainer();
     GetAtomArrayValue()->Clear();
+    if (cont->mStringBuf) {
+      cont->mStringBuf->Release();
+      cont->mStringBuf = nsnull;
+    }
     return PR_TRUE;
   }
 

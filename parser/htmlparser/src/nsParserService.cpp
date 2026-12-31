@@ -222,7 +222,17 @@ nsParserService::CheckQName(const nsASingleFragmentString& aQName,
     return NS_ERROR_DOM_INVALID_CHARACTER_ERR;
   }
 
-  return NS_ERROR_DOM_NAMESPACE_ERR;
+  // MOZ_EXPAT_MALFORMED: the name is a valid XML Name but not a valid QName.
+  // Only a misplaced colon makes it a namespace error, a name that is
+  // malformed for other reasons (leading digit or '-', trailing ':') with a
+  // colon present is still a namespace error, everything else is an invalid
+  // character error (DOM Core: createElement("0div") is INVALID_CHARACTER_ERR,
+  // createElementNS(null, ":div") is NAMESPACE_ERR).
+  if (*aColon) {
+    return NS_ERROR_DOM_NAMESPACE_ERR;
+  }
+
+  return NS_ERROR_DOM_INVALID_CHARACTER_ERR;
 }
 
 class nsMatchesTopic : public nsDequeFunctor{

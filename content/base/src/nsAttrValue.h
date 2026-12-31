@@ -254,7 +254,12 @@ private:
 #ifdef MOZ_SVG
       nsISVGValue* mSVGValue;
 #endif
+      PRInt32 mInteger;
     };
+    // The attribute value as it was set, if it can't be reconstructed from
+    // the parsed value (whitespace in a class list, the case of an enum
+    // value).  Referenced, or null.
+    nsStringBuffer* mStringBuf;
   };
 
   inline ValueBaseType BaseType() const;
@@ -269,6 +274,7 @@ private:
 
   PRBool EnsureEmptyMiscContainer();
   PRBool EnsureEmptyAtomArray();
+  void SetMiscString(const nsAString& aValue);
 
   static nsVoidArray* sEnumTableArray;
 
@@ -394,6 +400,12 @@ nsAttrValue::GetMiscContainer() const
 inline PRInt32
 nsAttrValue::GetIntInternal() const
 {
+  // Enum values that carry their original string are stored in a
+  // MiscContainer instead of in mBits.
+  if (BaseType() == eOtherBase) {
+    return GetMiscContainer()->mInteger;
+  }
+
   NS_ASSERTION(BaseType() == eIntegerBase,
                "getting integer from non-integer");
   // Make sure we get a signed value.

@@ -175,8 +175,14 @@ nsDOMDocumentType::GetSystemId(nsAString& aSystemId)
 NS_IMETHODIMP
 nsDOMDocumentType::GetInternalSubset(nsAString& aInternalSubset)
 {
-  // XXX: null string
-  aInternalSubset = mInternalSubset;
+  if (mInternalSubset.IsEmpty()) {
+    // DOM Core: internalSubset is null when the document has no internal
+    // subset.
+    SetDOMStringToNull(aInternalSubset);
+  }
+  else {
+    aInternalSubset = mInternalSubset;
+  }
 
   return NS_OK;
 }

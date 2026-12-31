@@ -174,6 +174,43 @@ TableRowsCollection::~TableRowsCollection()
     }                                                                \
   PR_END_MACRO
 
+// Rows that are direct children of the table itself (the HTML parser can put
+// them there, and so can a script).  They are part of table.rows, after the
+// rows of the thead/tbody/tfoot elements.
+static nsIContent*
+TableDirectRowAt(nsIContent* aTable, PRUint32 aIndex)
+{
+  PRUint32 count = aTable->GetChildCount();
+  for (PRUint32 i = 0; i < count; ++i) {
+    nsIContent* child = aTable->GetChildAt(i);
+    if (child && child->Tag() == nsHTMLAtoms::tr &&
+        child->IsContentOfType(nsIContent::eELEMENT)) {
+      if (aIndex == 0) {
+        return child;
+      }
+      --aIndex;
+    }
+  }
+
+  return nsnull;
+}
+
+static PRUint32
+CountTableDirectRows(nsIContent* aTable)
+{
+  PRUint32 length = 0;
+  PRUint32 count = aTable->GetChildCount();
+  for (PRUint32 i = 0; i < count; ++i) {
+    nsIContent* child = aTable->GetChildAt(i);
+    if (child && child->Tag() == nsHTMLAtoms::tr &&
+        child->IsContentOfType(nsIContent::eELEMENT)) {
+      ++length;
+    }
+  }
+
+  return length;
+}
+
 static PRUint32
 CountRowsInRowGroup(nsIDOMHTMLTableSectionElement* aRowGroup)
 {
@@ -203,6 +240,10 @@ TableRowsCollection::GetLength(PRUint32* aLength)
   DO_FOR_EACH_ROWGROUP(
     *aLength += CountRowsInRowGroup(rowGroup);
   );
+
+  if (mParent) {
+    *aLength += CountTableDirectRows(mParent);
+  }
 
   return rv;
 }
@@ -250,6 +291,13 @@ TableRowsCollection::Item(PRUint32 aIndex, nsIDOMNode** aReturn)
     aIndex -= count;
   );
 
+  if (mParent) {
+    nsIContent* row = TableDirectRowAt(mParent, aIndex);
+    if (row) {
+      CallQueryInterface(row, aReturn);
+    }
+  }
+
   return rv;
 }
 
@@ -282,6 +330,21 @@ TableRowsCollection::NamedItem(const nsAString& aName,
       return rv;
     }
   );
+
+  if (mParent) {
+    PRUint32 index = 0;
+    nsIContent* row;
+    nsAutoString value;
+    while ((row = TableDirectRowAt(mParent, index++)) != nsnull) {
+      if (row->GetAttr(kNameSpaceID_None, nsHTMLAtoms::id, value) ==
+            NS_CONTENT_ATTR_HAS_VALUE &&
+          value.Equals(aName)) {
+        CallQueryInterface(row, aReturn);
+        break;
+      }
+    }
+  }
+
   return rv;
 }
 
