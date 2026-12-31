@@ -1033,6 +1033,123 @@ BindDestructuringArg(JSContext *cx, BindData *data, JSAtom *atom,
 }
 #endif /* JS_HAS_DESTRUCTURING */
 
+/*
+ * Make an identifier parse node.  Synthetic identifier nodes must not leave
+ * pn_type to NewParseNode(), which would copy whatever token happens to be
+ * current, and they must keep pn_slot negative so that BindNameToSlot() does
+ * not mistake them for already bound locals.
+ */
+static JSParseNode *
+NewNameNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc, JSAtom *atom)
+{
+    JSParseNode *pn = NewParseNode(cx, ts, PN_NAME, tc);
+
+    if (!pn)
+        return NULL;
+    pn->pn_type = TOK_NAME;
+    pn->pn_op = JSOP_NAME;
+    pn->pn_atom = atom;
+    pn->pn_expr = NULL;
+    pn->pn_slot = -1;
+    pn->pn_attrs = 0;
+    return pn;
+}
+
+/* Make an empty comma list, used to accumulate parameter initialisers. */
+static JSParseNode *
+NewCommaList(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
+{
+    JSParseNode *list = NewParseNode(cx, ts, PN_LIST, tc);
+
+    if (!list)
+        return NULL;
+    list->pn_type = TOK_COMMA;
+    PN_INIT_LIST(list);
+    return list;
+}
+
+/*
+ * Build the expression "(atom === undefined && (atom = defaultExpr))" for a
+ * formal parameter with a default value.  There is no default-parameter
+ * machinery in the emitter, so callers splice this expression into the
+ * function prologue: FunctionDef appends it to the comma list of parameter
+ * initialisers it prepends to the body, ArrowFunction builds a statement from
+ * it.  BindNameToSlot() turns the JSOP_NAME nodes into JSOP_GETARG and the
+ * JSOP_SETNAME into JSOP_SETARG while the function is compiled.
+ */
+static JSParseNode *
+DefaultValueNode(JSContext *cx, JSTokenStream *ts, JSAtom *atom,
+                 JSParseNode *defaultExpr, JSTreeContext *tc)
+{
+    JSParseNode *lhs, *undef, *cond, *assign;
+
+    lhs = NewNameNode(cx, ts, tc, atom);
+    undef = NewNameNode(cx, ts, tc, cx->runtime->atomState.typeAtoms[JSTYPE_VOID]);
+    if (!lhs || !undef)
+        return NULL;
+    cond = NewBinary(cx, TOK_EQOP, JSOP_NEW_EQ, lhs, undef, tc);
+    if (!cond)
+        return NULL;
+
+    /*
+     * The target of an assignment must carry the "set" opcode: BindNameToSlot()
+     * maps JSOP_NAME to JSOP_GETARG and JSOP_SETNAME to JSOP_SETARG.
+     */
+    lhs = NewNameNode(cx, ts, tc, atom);
+    if (!lhs)
+        return NULL;
+    lhs->pn_op = JSOP_SETNAME;
+    if (atom == cx->runtime->atomState.argumentsAtom)
+        tc->flags |= TCF_FUN_HEAVYWEIGHT;
+    assign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, lhs, defaultExpr, tc);
+    if (!assign)
+        return NULL;
+
+    return NewBinary(cx, TOK_AND, JSOP_AND, cond, assign, tc);
+}
+
+/*
+ * Splice a comma list of parameter-initialising expressions into the front of
+ * a function body as one expression statement.  A body that ended up as a
+ * lexical scope node (a top-level "let" in the body) is first wrapped in a
+ * TOK_BODY statement list, the same way parameter destructuring does it.
+ */
+static JSParseNode *
+WrapBodyWithPrologue(JSContext *cx, JSTokenStream *ts, JSParseNode *body,
+                     JSParseNode *list, JSTreeContext *tc)
+{
+    JSParseNode *item;
+
+    if (body->pn_arity != PN_LIST) {
+        JSParseNode *block;
+
+        JS_ASSERT(body->pn_type == TOK_LEXICALSCOPE);
+        JS_ASSERT(body->pn_arity == PN_NAME);
+
+        block = NewParseNode(cx, ts, PN_LIST, tc);
+        if (!block)
+            return NULL;
+        block->pn_type = TOK_BODY;
+        block->pn_pos = body->pn_pos;
+        PN_INIT_LIST_1(block, body);
+        body = block;
+    }
+
+    item = NewParseNode(cx, ts, PN_UNARY, tc);
+    if (!item)
+        return NULL;
+
+    item->pn_type = TOK_SEMI;
+    item->pn_pos.begin = item->pn_pos.end = body->pn_pos.begin;
+    item->pn_kid = list;
+    item->pn_next = body->pn_head;
+    body->pn_head = item;
+    if (body->pn_tail == &body->pn_head)
+        body->pn_tail = &item->pn_next;
+    ++body->pn_count;
+    return body;
+}
+
 static JSParseNode *
 FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             JSBool lambda)
@@ -1047,9 +1164,7 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSProperty *prop;
     JSFunction *fun;
     JSTreeContext funtc;
-#if JS_HAS_DESTRUCTURING
     JSParseNode *item, *list = NULL;
-#endif
 
     /* Make a TOK_FUNCTION node. */
 #if JS_HAS_GETTER_SETTER
@@ -1284,9 +1399,32 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 #endif /* JS_HAS_DESTRUCTURING */
 
               case TOK_NAME:
-                if (!data.binder(cx, &data, CURRENT_TOKEN(ts).t_atom, tc))
+              {
+                JSAtom *paramAtom = CURRENT_TOKEN(ts).t_atom;
+                JSParseNode *defaultExpr, *guard;
+
+                if (!data.binder(cx, &data, paramAtom, tc))
                     return NULL;
+
+                /*
+                 * Default parameter value: "function f(a = 1)".  Remember a
+                 * guard expression that initialises the parameter in the
+                 * prologue; it is prepended to the body along with the
+                 * destructuring initialisers collected in list.
+                 */
+                if (js_MatchToken(cx, ts, TOK_ASSIGN)) {
+                    defaultExpr = AssignExpr(cx, ts, tc);
+                    if (!defaultExpr)
+                        return NULL;
+                    if (!list && !(list = NewCommaList(cx, ts, tc)))
+                        return NULL;
+                    guard = DefaultValueNode(cx, ts, paramAtom, defaultExpr, tc);
+                    if (!guard)
+                        return NULL;
+                    PN_APPEND(list, guard);
+                }
                 break;
+              }
 
               default:
                 js_ReportCompileErrorNumber(cx, ts,
@@ -1327,34 +1465,9 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
      * function body's lexical scope.
      */
     if (list) {
-        if (body->pn_arity != PN_LIST) {
-            JSParseNode *block;
-
-            JS_ASSERT(body->pn_type == TOK_LEXICALSCOPE);
-            JS_ASSERT(body->pn_arity == PN_NAME);
-
-            block = NewParseNode(cx, ts, PN_LIST, tc);
-            if (!block)
-                return NULL;
-            block->pn_type = TOK_BODY;
-            block->pn_pos = body->pn_pos;
-            PN_INIT_LIST_1(block, body);
-
-            body = block;
-        }
-
-        item = NewParseNode(cx, ts, PN_UNARY, tc);
-        if (!item)
+        body = WrapBodyWithPrologue(cx, ts, body, list, tc);
+        if (!body)
             return NULL;
-
-        item->pn_type = TOK_SEMI;
-        item->pn_pos.begin = item->pn_pos.end = body->pn_pos.begin;
-        item->pn_kid = list;
-        item->pn_next = body->pn_head;
-        body->pn_head = item;
-        if (body->pn_tail == &body->pn_head)
-            body->pn_tail = &item->pn_next;
-        ++body->pn_count;
     }
 #endif
 
@@ -1540,6 +1653,18 @@ ArrowExpressionBody(JSContext *cx, JSTokenStream *ts, JSFunction *fun,
 }
 
 /*
+ * Return the identifier node of an arrow function parameter, unwrapping a
+ * default value ("a = 1"), or null if pn is not a valid parameter.
+ */
+static JSParseNode *
+ArrowParamId(JSParseNode *pn)
+{
+    if (pn->pn_type == TOK_ASSIGN && pn->pn_arity == PN_BINARY && pn->pn_right)
+        pn = pn->pn_left;
+    return (pn->pn_type == TOK_NAME && pn->pn_arity == PN_NAME) ? pn : NULL;
+}
+
+/*
  * Arrow function: "x => body", "(a, b) => body" or "() => body".  The head
  * node was parsed as an ordinary expression by the caller and is
  * reinterpreted here as the formal parameter list; TOK_ARROW has already
@@ -1551,7 +1676,7 @@ static JSParseNode *
 ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
               JSParseNode *head)
 {
-    JSParseNode *pn, *pn2, *body, *call, *dot, *thisNode;
+    JSParseNode *pn, *pn2, *pn3, *body, *call, *dot, *thisNode, *guards;
     JSFunction *fun;
     JSAtom *objAtom;
     JSStackFrame *fp;
@@ -1570,11 +1695,15 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         break;
       case TOK_RP:
         pn2 = head->pn_kid;
-        if (!pn2 || pn2->pn_type != TOK_COMMA || pn2->pn_arity != PN_LIST)
+        if (!pn2)
             goto bad_head;
-        for (pn2 = pn2->pn_head; pn2; pn2 = pn2->pn_next) {
-            if (pn2->pn_type != TOK_NAME)
-                goto bad_head;
+        if (pn2->pn_type == TOK_COMMA && pn2->pn_arity == PN_LIST) {
+            for (pn3 = pn2->pn_head; pn3; pn3 = pn3->pn_next) {
+                if (!ArrowParamId(pn3))
+                    goto bad_head;
+            }
+        } else if (!ArrowParamId(pn2)) {
+            goto bad_head;
         }
         break;
       default:
@@ -1605,13 +1734,31 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     data.op = JSOP_NOP;
     data.binder = BindArg;
     data.u.arg.fun = fun;
+    guards = NULL;
     if (head->pn_type == TOK_NAME) {
         if (!BindArg(cx, &data, head->pn_atom, tc))
             return NULL;
     } else if (head->pn_type == TOK_RP) {
-        for (pn2 = head->pn_kid->pn_head; pn2; pn2 = pn2->pn_next) {
-            if (!BindArg(cx, &data, pn2->pn_atom, tc))
+        JSBool isList = (head->pn_kid->pn_type == TOK_COMMA &&
+                         head->pn_kid->pn_arity == PN_LIST);
+        JSParseNode *param = isList ? head->pn_kid->pn_head : head->pn_kid;
+
+        for (; param; param = isList ? param->pn_next : NULL) {
+            JSParseNode *id = ArrowParamId(param);
+            JSParseNode *guard;
+
+            if (!BindArg(cx, &data, id->pn_atom, tc))
                 return NULL;
+            if (id != param) {
+                /* Parameter with a default value: "(a = 1) => ...". */
+                if (!guards && !(guards = NewCommaList(cx, ts, &funtc)))
+                    return NULL;
+                guard = DefaultValueNode(cx, ts, id->pn_atom, param->pn_right,
+                                         &funtc);
+                if (!guard)
+                    return NULL;
+                PN_APPEND(guards, guard);
+            }
         }
     }
 
@@ -1640,6 +1787,13 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if (funtc.flags & TCF_FUN_HEAVYWEIGHT) {
         fun->flags |= JSFUN_HEAVYWEIGHT;
         tc->flags |= TCF_FUN_HEAVYWEIGHT;
+    }
+
+    /* Initialise parameters that have default values before running the body. */
+    if (guards) {
+        body = WrapBodyWithPrologue(cx, ts, body, guards, &funtc);
+        if (!body)
+            return NULL;
     }
 
     pn->pn_funAtom = objAtom;
