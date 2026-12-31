@@ -8673,15 +8673,11 @@ nsCSSFrameConstructor::ContentAppended(nsIContent*     aContainer,
   }
 #endif
 
-  /* The former last child may have lost its :last-child match.  The appended
-     nodes themselves are new: their frames are built from the current DOM, so
-     they do not need a restyle. */
-  if (aContainer && aNewIndexInContainer > 0) {
-    nsIContent* prev = aContainer->GetChildAt(aNewIndexInContainer - 1);
-    if (prev && prev->IsContentOfType(nsIContent::eELEMENT)) {
-      PostRestyleEvent(prev, nsReStyleHint(eReStyle_Self), NS_STYLE_HINT_NONE);
-    }
-  }
+  /* The children that were already there may have lost their :last-child /
+     :only-child match or shifted their :nth-last-child() / :nth-last-of-type()
+     index; the appended nodes themselves are new, so their frames are built
+     from the current DOM. */
+  RestyleSiblingsOnChildChange(aContainer, aNewIndexInContainer);
 
 #ifdef MOZ_XUL
   if (aContainer) {
@@ -10706,47 +10702,45 @@ nsCSSFrameConstructor::RestyleLaterSiblings(nsIContent *aContent)
 }
 
 /*
- * A child was inserted or removed at aIndexInContainer: the structural
- * pseudo-classes of its siblings may have changed.  This tree has no
- * "has sibling-dependent selectors" flag to consult (HasStatefulSelectors()
- * does not exist yet), so the affected siblings are restyled unconditionally,
- * through a restyle event so that it happens after frame construction:
- *   - the previous sibling and everything after it can lose or gain
- *     :first-child / :last-child / :only-child and their :nth-child() index
- *     shifts;
- *   - when there is no previous element sibling, the child now at the index
- *     and its later siblings are the ones affected.
- * Appending only needs the old last child restyled (the appended nodes were
- * just created, their frames are built from the current DOM), which is O(1)
- * and keeps building big lists by appendChild() cheap.
+ * A child was inserted, appended or removed in aContainer: the structural
+ * pseudo-classes of the container and of its children may have changed.  This
+ * tree has no "has sibling-dependent selectors" flag to consult
+ * (HasStatefulSelectors() does not exist yet), so they are restyled
+ * unconditionally, through restyle events so that it happens after frame
+ * construction:
+ *   - the container itself may have gained or lost an :empty match;
+ *   - the children after the change shift their :nth-child() / :nth-of-type()
+ *     index, the ones before it shift their :nth-last-child() /
+ *     :nth-last-of-type() index (that is what makes Acid3 test 40 need a
+ *     restyle of the children *before* an appendChild()), and the neighbours
+ *     gain or lose :first-child / :last-child / :only-child and the
+ *     :*-of-type variants.
+ * One eReStyle_Self|eReStyle_LaterSiblings event on the first element child
+ * covers all of them.  PostRestyleEvent() merges hints into a single entry per
+ * element, so a script that appends many children without a style flush in
+ * between still gets one restyle per sibling.
  */
 void
 nsCSSFrameConstructor::RestyleSiblingsOnChildChange(nsIContent* aContainer,
                                                     PRInt32     aIndexInContainer)
 {
-  if (!aContainer || aIndexInContainer < 0) {
+  if (!aContainer) {
     return;
   }
 
-  PRInt32 count = aContainer->GetChildCount();
-  PRInt32 prevIndex = aIndexInContainer - 1;
-
-  if (prevIndex >= 0 && prevIndex < count) {
-    nsIContent* prev = aContainer->GetChildAt(prevIndex);
-    if (prev && prev->IsContentOfType(nsIContent::eELEMENT)) {
-      PostRestyleEvent(prev,
-                       nsReStyleHint(eReStyle_Self | eReStyle_LaterSiblings),
-                       NS_STYLE_HINT_NONE);
-      return;
-    }
+  if (aContainer->IsContentOfType(nsIContent::eELEMENT)) {
+    PostRestyleEvent(aContainer, nsReStyleHint(eReStyle_Self),
+                     NS_STYLE_HINT_NONE);
   }
 
-  if (aIndexInContainer < count) {
-    nsIContent* child = aContainer->GetChildAt(aIndexInContainer);
+  PRInt32 count = aContainer->GetChildCount();
+  for (PRInt32 i = 0; i < count; ++i) {
+    nsIContent* child = aContainer->GetChildAt(i);
     if (child && child->IsContentOfType(nsIContent::eELEMENT)) {
       PostRestyleEvent(child,
                        nsReStyleHint(eReStyle_Self | eReStyle_LaterSiblings),
                        NS_STYLE_HINT_NONE);
+      break;
     }
   }
 }
