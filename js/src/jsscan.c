@@ -1730,7 +1730,11 @@ retry:
         break;
 
       case '=':
-        if (MatchChar(ts, c)) {
+        if (PeekChar(ts) == '>') {
+            (void) GetChar(ts);         /* consume '>' */
+            tp->t_op = JSOP_NOP;
+            tt = TOK_ARROW;
+        } else if (MatchChar(ts, c)) {
             tp->t_op = MatchChar(ts, c) ? JSOP_NEW_EQ : (JSOp)cx->jsop_eq;
             tt = TOK_EQOP;
         } else {

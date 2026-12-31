@@ -141,6 +141,7 @@ typedef enum JSTokenType {
     TOK_TEMPLATE_HEAD = 85,             /* template literal `...${ */
     TOK_TEMPLATE_MIDDLE = 86,           /* template literal }...${ */
     TOK_TEMPLATE_TAIL = 87,             /* template literal }...` */
+    TOK_ARROW = 88,                     /* => arrow function token */
     TOK_RESERVED,                       /* reserved keywords */
     TOK_LIMIT                           /* domain size */
 } JSTokenType;

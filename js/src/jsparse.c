@@ -1438,6 +1438,258 @@ FunctionExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 }
 
 /*
+ * Does the already parsed body of an arrow function refer to `this`?
+ *
+ * Nested function expressions have their own `this` binding, so PN_FUNC
+ * nodes are not descended into.  Nested arrow functions were wrapped in
+ * "fn.bind(this)" while they were parsed, so their `this` shows up as the
+ * argument of that call node and is found here.
+ */
+static JSBool
+ArrowUsesThis(JSParseNode *pn)
+{
+    JSParseNode *pn2;
+
+    if (!pn)
+        return JS_FALSE;
+    switch (pn->pn_arity) {
+      case PN_NULLARY:
+        return pn->pn_op == JSOP_THIS;
+      case PN_UNARY:
+        return ArrowUsesThis(pn->pn_kid);
+      case PN_BINARY:
+        return ArrowUsesThis(pn->pn_left) || ArrowUsesThis(pn->pn_right);
+      case PN_TERNARY:
+        return ArrowUsesThis(pn->pn_kid1) ||
+               ArrowUsesThis(pn->pn_kid2) ||
+               ArrowUsesThis(pn->pn_kid3);
+      case PN_LIST:
+        for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
+            if (ArrowUsesThis(pn2))
+                return JS_TRUE;
+        }
+        return JS_FALSE;
+      case PN_NAME:
+        return ArrowUsesThis(pn->pn_expr);
+      case PN_FUNC:
+        return JS_FALSE;
+    }
+    return JS_FALSE;
+}
+
+/*
+ * Parse the expression body of an arrow function ("x => expr"), turning it
+ * into the statement list "{ return expr; }" that a function body needs.
+ */
+static JSParseNode *
+ArrowExpressionBody(JSContext *cx, JSTokenStream *ts, JSFunction *fun,
+                    JSTreeContext *tc)
+{
+    JSStackFrame *fp, frame;
+    JSObject *funobj;
+    JSStmtInfo stmtInfo;
+    uintN oldflags;
+    JSParseNode *pn, *body, *expr;
+
+    fp = cx->fp;
+    funobj = fun->object;
+    if (!fp || fp->fun != fun || fp->varobj != funobj ||
+        fp->scopeChain != funobj) {
+        memset(&frame, 0, sizeof frame);
+        frame.fun = fun;
+        frame.varobj = frame.scopeChain = funobj;
+        frame.down = fp;
+        if (fp)
+            frame.flags = fp->flags & JSFRAME_COMPILE_N_GO;
+        cx->fp = &frame;
+    }
+
+    fun->flags |= JSFUN_INTERPRETED;
+
+    js_PushStatement(tc, &stmtInfo, STMT_BLOCK, -1);
+    stmtInfo.flags = SIF_BODY_BLOCK;
+
+    oldflags = tc->flags;
+    tc->flags &= ~(TCF_RETURN_EXPR | TCF_RETURN_VOID);
+    tc->flags |= TCF_IN_FUNCTION;
+
+    body = NULL;
+    expr = AssignExpr(cx, ts, tc);
+    if (expr) {
+        pn = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (pn) {
+            pn->pn_type = TOK_RETURN;
+            pn->pn_op = JSOP_NOP;
+            pn->pn_pos = expr->pn_pos;
+            pn->pn_kid = expr;
+            tc->flags |= TCF_RETURN_EXPR;
+
+            body = NewParseNode(cx, ts, PN_LIST, tc);
+            if (body) {
+                body->pn_type = TOK_LC;
+                body->pn_pos = pn->pn_pos;
+                PN_INIT_LIST_1(body, pn);
+            }
+        }
+    }
+
+    js_PopStatement(tc);
+    cx->fp = fp;
+    tc->flags = oldflags | (tc->flags & (TCF_FUN_FLAGS | TCF_HAS_DEFXMLNS));
+    return body;
+}
+
+/*
+ * Arrow function: "x => body", "(a, b) => body" or "() => body".  The head
+ * node was parsed as an ordinary expression by the caller and is
+ * reinterpreted here as the formal parameter list; TOK_ARROW has already
+ * been consumed.  The function object is built the same way FunctionDef
+ * builds an anonymous function expression.  If the body refers to `this`,
+ * the function is wrapped in "fn.bind(this)" to make `this` lexical.
+ */
+static JSParseNode *
+ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+              JSParseNode *head)
+{
+    JSParseNode *pn, *pn2, *body, *call, *dot, *thisNode;
+    JSFunction *fun;
+    JSAtom *objAtom;
+    JSStackFrame *fp;
+    JSObject *varobj;
+    JSTreeContext funtc;
+    BindData data;
+    JSTokenType tt;
+
+    /* Validate the head (it is already a parsed expression). */
+    switch (head->pn_type) {
+      case TOK_NAME:
+        break;
+      case TOK_LP:
+        if (head->pn_kid != NULL)
+            goto bad_head;
+        break;
+      case TOK_RP:
+        pn2 = head->pn_kid;
+        if (!pn2 || pn2->pn_type != TOK_COMMA || pn2->pn_arity != PN_LIST)
+            goto bad_head;
+        for (pn2 = pn2->pn_head; pn2; pn2 = pn2->pn_next) {
+            if (pn2->pn_type != TOK_NAME)
+                goto bad_head;
+        }
+        break;
+      default:
+        goto bad_head;
+    }
+
+    pn = NewParseNode(cx, ts, PN_FUNC, tc);
+    if (!pn)
+        return NULL;
+    pn->pn_type = TOK_FUNCTION;
+
+    fp = cx->fp;
+    varobj = fp->varobj;
+
+    fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, varobj, NULL);
+    if (!fun)
+        return NULL;
+    objAtom = js_AtomizeObject(cx, fun->object, 0);
+    if (!objAtom)
+        return NULL;
+
+    TREE_CONTEXT_INIT(&funtc);
+
+    /* Bind the formal parameters. */
+    data.pn = NULL;
+    data.ts = ts;
+    data.obj = fun->object;
+    data.op = JSOP_NOP;
+    data.binder = BindArg;
+    data.u.arg.fun = fun;
+    if (head->pn_type == TOK_NAME) {
+        if (!BindArg(cx, &data, head->pn_atom, tc))
+            return NULL;
+    } else if (head->pn_type == TOK_RP) {
+        for (pn2 = head->pn_kid->pn_head; pn2; pn2 = pn2->pn_next) {
+            if (!BindArg(cx, &data, pn2->pn_atom, tc))
+                return NULL;
+        }
+    }
+
+    /* Body: a block, or an expression turned into "return expr;". */
+    tt = js_GetToken(cx, ts);
+    if (tt == TOK_LC) {
+        funtc.nodeList = tc->nodeList;
+        tc->nodeList = NULL;
+        body = FunctionBody(cx, ts, fun, &funtc);
+        tc->nodeList = funtc.nodeList;
+        funtc.nodeList = NULL;
+        if (!body)
+            return NULL;
+        MUST_MATCH_TOKEN(TOK_RC, JSMSG_CURLY_AFTER_BODY);
+    } else {
+        if (tt == TOK_ERROR)
+            return NULL;
+        js_UngetToken(ts);
+        body = ArrowExpressionBody(cx, ts, fun, &funtc);
+        if (!body)
+            return NULL;
+    }
+
+    if (funtc.flags & TCF_FUN_HEAVYWEIGHT) {
+        fun->flags |= JSFUN_HEAVYWEIGHT;
+        tc->flags |= TCF_FUN_HEAVYWEIGHT;
+    }
+
+    pn->pn_funAtom = objAtom;
+    pn->pn_op = JSOP_ANONFUNOBJ;
+    pn->pn_body = body;
+    pn->pn_flags = funtc.flags & (TCF_FUN_FLAGS | TCF_HAS_DEFXMLNS);
+    pn->pn_tryCount = funtc.tryCount;
+    TREE_CONTEXT_FINISH(&funtc);
+
+    if (!ArrowUsesThis(body))
+        return pn;
+
+    /* Wrap in fn.bind(this) so that `this` is lexical. */
+    call = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!call)
+        return NULL;
+    call->pn_type = TOK_LP;
+    call->pn_op = JSOP_CALL;
+
+    dot = NewParseNode(cx, ts, PN_NAME, tc);
+    if (!dot)
+        return NULL;
+    dot->pn_type = TOK_DOT;
+    dot->pn_op = JSOP_GETPROP;
+    dot->pn_expr = pn;
+    dot->pn_atom = js_Atomize(cx, "bind", 4, ATOM_INTERNED);
+    if (!dot->pn_atom)
+        return NULL;
+    dot->pn_slot = -1;
+    dot->pn_attrs = 0;
+    dot->pn_pos = pn->pn_pos;
+
+    thisNode = NewParseNode(cx, ts, PN_NULLARY, tc);
+    if (!thisNode)
+        return NULL;
+    thisNode->pn_type = TOK_PRIMARY;
+    thisNode->pn_op = JSOP_THIS;
+    thisNode->pn_pos = pn->pn_pos;
+
+    PN_INIT_LIST_1(call, dot);
+    PN_APPEND(call, thisNode);
+    call->pn_pos.begin = dot->pn_pos.begin;
+    call->pn_pos.end = thisNode->pn_pos.end;
+    return call;
+
+  bad_head:
+    js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                JSMSG_SYNTAX_ERROR);
+    return NULL;
+}
+
+/*
  * Parse the statements in a block, creating a TOK_LC node that lists the
  * statements' trees.  If called from block-parsing code, the caller must
  * match { before and } after.
@@ -3895,6 +4147,9 @@ AssignExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         return NULL;
 
     tt = js_GetToken(cx, ts);
+    if (tt == TOK_ARROW)
+        return ArrowFunction(cx, ts, tc, pn);
+
 #if JS_HAS_GETTER_SETTER
     if (tt == TOK_NAME) {
         tt = CheckGetterOrSetter(cx, ts, TOK_ASSIGN);
@@ -5703,6 +5958,26 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 #endif /* JS_HAS_SHARP_VARS */
 
       case TOK_LP:
+        if (js_PeekToken(cx, ts) == TOK_RP) {
+            /*
+             * "()" is only legal as the head of an arrow function.  Check
+             * for "=>" right away so that the empty marker node built below
+             * can never leak into an ordinary expression.
+             */
+            (void) js_GetToken(cx, ts);         /* consume ')' */
+            if (js_PeekToken(cx, ts) != TOK_ARROW) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return NULL;
+            }
+            pn = NewParseNode(cx, ts, PN_UNARY, tc);
+            if (!pn)
+                return NULL;
+            pn->pn_type = TOK_LP;
+            pn->pn_kid = NULL;
+            break;
+        }
         pn = NewParseNode(cx, ts, PN_UNARY, tc);
         if (!pn)
             return NULL;
