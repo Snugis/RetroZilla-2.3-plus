@@ -5840,6 +5840,249 @@ ContentWindowGetter(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
   return ::JS_GetProperty(cx, obj, "content", rval);
 }
 
+/*
+ * Shims for web-platform globals that content scripts expect but that this
+ * Gecko version does not provide: console, performance, the
+ * requestAnimationFrame pair and the observer constructors.  They are plain
+ * JS objects defined on the window the first time one of them is looked up,
+ * so window.console === window.console and page code may patch them.
+ *
+ * Everything is built with JSAPI calls (no script evaluation, which would
+ * need a script principal).
+ */
+
+static JSBool JS_DLL_CALLBACK
+ShimNoop(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+  *rval = JSVAL_VOID;
+  return JS_TRUE;
+}
+
+static JSBool JS_DLL_CALLBACK
+ShimTakeRecords(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                jsval *rval)
+{
+  JSObject *arr = ::JS_NewArrayObject(cx, 0, nsnull);
+
+  if (!arr) {
+    return JS_FALSE;
+  }
+  *rval = OBJECT_TO_JSVAL(arr);
+  return JS_TRUE;
+}
+
+/* Fallbacks for when JS_CompileFunction() is not usable. */
+static JSBool JS_DLL_CALLBACK
+ShimRequestAnimationFrame(JSContext *cx, JSObject *obj, uintN argc,
+                          jsval *argv, jsval *rval)
+{
+  JSObject *global;
+  jsval fval, args[2];
+
+  if (argc < 1) {
+    *rval = INT_TO_JSVAL(0);
+    return JS_TRUE;
+  }
+  global = ::JS_GetGlobalObject(cx);
+  if (!::JS_GetProperty(cx, global, "setTimeout", &fval)) {
+    return JS_FALSE;
+  }
+  args[0] = argv[0];
+  args[1] = INT_TO_JSVAL(16);
+  return ::JS_CallFunctionValue(cx, global, fval, 2, args, rval);
+}
+
+static JSBool JS_DLL_CALLBACK
+ShimCancelAnimationFrame(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                         jsval *rval)
+{
+  JSObject *global;
+  jsval fval;
+
+  *rval = JSVAL_VOID;
+  if (argc < 1) {
+    return JS_TRUE;
+  }
+  global = ::JS_GetGlobalObject(cx);
+  if (!::JS_GetProperty(cx, global, "clearTimeout", &fval)) {
+    return JS_FALSE;
+  }
+  return ::JS_CallFunctionValue(cx, global, fval, 1, argv, rval);
+}
+
+/*
+ * Compile a small helper in the window's scope ("x = cb(timestamp)" cannot be
+ * expressed with JS_NewFunction alone), falling back to a native.
+ */
+static JSObject *
+ShimFunction(JSContext *cx, JSObject *scope, const char *name, uintN nargs,
+             const char **argnames, const char *src, JSNative fallback)
+{
+  JSFunction *fun = ::JS_CompileFunction(cx, scope, name, nargs, argnames,
+                                         src, strlen(src), "window-shims", 1);
+
+  if (!fun) {
+    ::JS_ClearPendingException(cx);
+    fun = ::JS_NewFunction(cx, fallback, nargs, 0, scope, name);
+    if (!fun) {
+      return nsnull;
+    }
+  }
+  return ::JS_GetFunctionObject(fun);
+}
+
+static PRBool
+ShimProp(JSContext *cx, JSObject *obj, const char *name, jsval v)
+{
+  return ::JS_DefineProperty(cx, obj, name, v, nsnull, nsnull,
+                             JSPROP_ENUMERATE) != JS_FALSE;
+}
+
+static PRBool
+IsWindowShimName(JSString *str)
+{
+  static const char *const names[] = {
+    "console", "performance", "requestAnimationFrame",
+    "cancelAnimationFrame", "MutationObserver", "IntersectionObserver",
+    "ResizeObserver", nsnull
+  };
+  size_t len = ::JS_GetStringLength(str);
+  const jschar *chars = ::JS_GetStringChars(str);
+  const char *const *p;
+  size_t i, nlen;
+
+  if (!chars) {
+    return PR_FALSE;
+  }
+  for (p = names; *p; ++p) {
+    nlen = strlen(*p);
+    if (nlen != len) {
+      continue;
+    }
+    for (i = 0; i < nlen; ++i) {
+      if (chars[i] != (jschar)(unsigned char)(*p)[i]) {
+        break;
+      }
+    }
+    if (i == nlen) {
+      return PR_TRUE;
+    }
+  }
+  return PR_FALSE;
+}
+
+static PRBool
+DefineWindowShims(JSContext *cx, JSObject *obj)
+{
+  static const char *const kConsoleMethods[] = {
+    "log", "info", "warn", "error", "debug", "trace", "dir", "group",
+    "groupCollapsed", "groupEnd", "time", "timeEnd", "assert", "count",
+    "clear", "table", "profile", "profileEnd", nsnull
+  };
+  static const char *const kObservers[] = {
+    "MutationObserver", "IntersectionObserver", "ResizeObserver", nsnull
+  };
+  static const char *kRafArgs[] = { "cb" };
+  static const char *kCancelArgs[] = { "id" };
+  static const char kNowSrc[] = "return Date.now();";
+  static const char kRafSrc[] =
+    "return setTimeout(function () { cb(Date.now()); }, 16);";
+  static const char kCancelSrc[] = "return clearTimeout(id);";
+  PRBool doSecurityCheckInAddProperty =
+    nsDOMClassInfo::sDoSecurityCheckInAddProperty;
+  nsresult rv = NS_OK;
+  JSObject *o = nsnull, *fnObj = nsnull;
+  const char *const *p;
+  PRBool ok = PR_FALSE;
+  nsAutoGCRoot rootO(&o, &rv);
+  if (NS_FAILED(rv)) {
+    return PR_FALSE;
+  }
+  nsAutoGCRoot rootFn(&fnObj, &rv);
+  if (NS_FAILED(rv)) {
+    return PR_FALSE;
+  }
+
+  /* Defining these from a resolve hook must not trip security checks. */
+  nsDOMClassInfo::sDoSecurityCheckInAddProperty = PR_FALSE;
+
+  /* console */
+  o = ::JS_NewObject(cx, nsnull, nsnull, nsnull);
+  if (!o) {
+    goto done;
+  }
+  for (p = kConsoleMethods; *p; ++p) {
+    if (!::JS_DefineFunction(cx, o, *p, ShimNoop, 0, 0)) {
+      goto done;
+    }
+  }
+  if (!ShimProp(cx, obj, "console", OBJECT_TO_JSVAL(o))) {
+    goto done;
+  }
+
+  /* performance */
+  o = ::JS_NewObject(cx, nsnull, nsnull, nsnull);
+  if (!o) {
+    goto done;
+  }
+  fnObj = ShimFunction(cx, obj, "now", 0, nsnull, kNowSrc, ShimNoop);
+  if (!fnObj || !ShimProp(cx, o, "now", OBJECT_TO_JSVAL(fnObj))) {
+    goto done;
+  }
+  fnObj = ::JS_NewObject(cx, nsnull, nsnull, nsnull);
+  if (!fnObj || !ShimProp(cx, o, "timing", OBJECT_TO_JSVAL(fnObj))) {
+    goto done;
+  }
+  if (!ShimProp(cx, obj, "performance", OBJECT_TO_JSVAL(o))) {
+    goto done;
+  }
+
+  /* requestAnimationFrame / cancelAnimationFrame */
+  fnObj = ShimFunction(cx, obj, "requestAnimationFrame", 1, kRafArgs, kRafSrc,
+                       ShimRequestAnimationFrame);
+  if (!fnObj ||
+      !ShimProp(cx, obj, "requestAnimationFrame", OBJECT_TO_JSVAL(fnObj))) {
+    goto done;
+  }
+  fnObj = ShimFunction(cx, obj, "cancelAnimationFrame", 1, kCancelArgs,
+                       kCancelSrc, ShimCancelAnimationFrame);
+  if (!fnObj ||
+      !ShimProp(cx, obj, "cancelAnimationFrame", OBJECT_TO_JSVAL(fnObj))) {
+    goto done;
+  }
+
+  /* MutationObserver / IntersectionObserver / ResizeObserver */
+  for (p = kObservers; *p; ++p) {
+    JSFunction *ctor = ::JS_NewFunction(cx, ShimNoop, 1, 0, obj, *p);
+
+    if (!ctor) {
+      goto done;
+    }
+    fnObj = ::JS_GetFunctionObject(ctor);
+    o = ::JS_NewObject(cx, nsnull, nsnull, nsnull);
+    if (!o) {
+      goto done;
+    }
+    if (!::JS_DefineFunction(cx, o, "observe", ShimNoop, 1, 0) ||
+        !::JS_DefineFunction(cx, o, "disconnect", ShimNoop, 0, 0) ||
+        !::JS_DefineFunction(cx, o, "takeRecords", ShimTakeRecords, 0, 0) ||
+        !ShimProp(cx, fnObj, "prototype", OBJECT_TO_JSVAL(o)) ||
+        !ShimProp(cx, obj, *p, OBJECT_TO_JSVAL(fnObj))) {
+      goto done;
+    }
+  }
+
+  ok = PR_TRUE;
+
+done:
+  nsDOMClassInfo::sDoSecurityCheckInAddProperty = doSecurityCheckInAddProperty;
+  if (!ok) {
+    /* Don't let a shim failure break page startup. */
+    ::JS_ClearPendingException(cx);
+  }
+  return ok;
+}
+
 NS_IMETHODIMP
 nsWindowSH::NewResolve(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
                        JSObject *obj, jsval id, PRUint32 flags,
@@ -6173,6 +6416,15 @@ nsWindowSH::NewResolve(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
 
     if (did_resolve) {
       // GlobalResolve() resolved something, so we're done here.
+      *objp = obj;
+
+      return NS_OK;
+    }
+
+    // Web-platform shims (console, performance, requestAnimationFrame,
+    // observer constructors), see kWindowShimsSource above.
+    if (!ObjectIsNativeWrapper(cx, obj) && IsWindowShimName(str) &&
+        DefineWindowShims(cx, obj)) {
       *objp = obj;
 
       return NS_OK;
