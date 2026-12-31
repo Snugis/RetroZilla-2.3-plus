@@ -76,9 +76,351 @@
 #include "nsPrintfCString.h"
 #include "nsIMediaList.h"
 #include "nsILookAndFeel.h"
+#include "nsPromiseFlatString.h"
 
 #include "prprf.h"
 #include "math.h"
+
+//----------------------------------------------------------------------
+// CSS custom properties ("--name: value") and var() references.
+//
+// Gecko 1.8 parses a declaration once into nsCSSValue objects, so var()
+// cannot be resolved while computing style (that would need a per-element
+// variable map in the style system).  Instead the stylesheet text gets a
+// pre-pass: every "--name: value" declaration is collected (the last one
+// wins) and every "var(--name[, fallback])" is replaced by its value before
+// the real parse.  That covers the usual ":root { --x: ... }" pattern,
+// including shorthands, calc() and nested var(); what it does not handle is
+// a variable being redefined for a single subtree (".dark { --x: ... }").
+
+struct RZCustomProp {
+  nsString name;
+  nsString value;
+};
+
+class RZCustomPropTable {
+public:
+  ~RZCustomPropTable() { Clear(); }
+
+  void Clear() {
+    for (PRInt32 i = 0; i < mProps.Count(); ++i)
+      delete NS_STATIC_CAST(RZCustomProp*, mProps.ElementAt(i));
+    mProps.Clear();
+  }
+
+  void Set(const nsAString& aName, const nsAString& aValue) {
+    RZCustomProp* prop = Find(aName);
+    if (!prop) {
+      prop = new RZCustomProp();
+      if (!prop)
+        return;
+      prop->name = aName;
+      mProps.AppendElement(prop);
+    }
+    prop->value = aValue;
+  }
+
+  PRBool Get(const nsAString& aName, nsString& aValue) const {
+    RZCustomProp* prop = Find(aName);
+    if (!prop)
+      return PR_FALSE;
+    aValue = prop->value;
+    return PR_TRUE;
+  }
+
+private:
+  RZCustomProp* Find(const nsAString& aName) const {
+    for (PRInt32 i = 0; i < mProps.Count(); ++i) {
+      RZCustomProp* prop = NS_STATIC_CAST(RZCustomProp*, mProps.ElementAt(i));
+      if (prop->name.Equals(aName))
+        return prop;
+    }
+    return nsnull;
+  }
+
+  nsVoidArray mProps;
+};
+
+static RZCustomPropTable gRZCustomProps;
+static nsCString gRZCustomPropsHost;
+
+static PRBool RZIsIdentChar(PRUnichar aChar)
+{
+  return (aChar >= 'a' && aChar <= 'z') || (aChar >= 'A' && aChar <= 'Z') ||
+         (aChar >= '0' && aChar <= '9') || aChar == '_' || aChar == '-' ||
+         aChar >= 0x80;
+}
+
+static PRBool RZIsSpace(PRUnichar aChar)
+{
+  return aChar == ' ' || aChar == '\t' || aChar == '\n' || aChar == '\r' ||
+         aChar == '\f';
+}
+
+static void RZTrim(nsAString& aStr)
+{
+  nsAutoString result;
+  {
+    nsPromiseFlatString flat(aStr);
+    const PRUnichar* s = flat.get();
+    PRUint32 len = flat.Length();
+    PRUint32 start = 0;
+    while (start < len && RZIsSpace(s[start]))
+      ++start;
+    PRUint32 end = len;
+    while (end > start && RZIsSpace(s[end - 1]))
+      --end;
+    result.Append(s + start, end - start);
+  }
+  aStr = result;
+}
+
+// Returns the position just past a comment ("/* ... */") or a quoted string
+// starting at aPos.
+static PRUint32 RZSkipComment(const PRUnichar* aStr, PRUint32 aLen, PRUint32 aPos)
+{
+  PRUint32 i = aPos + 2;
+  while (i + 1 < aLen) {
+    if (aStr[i] == '*' && aStr[i + 1] == '/')
+      return i + 2;
+    ++i;
+  }
+  return aLen;
+}
+
+static PRUint32 RZSkipString(const PRUnichar* aStr, PRUint32 aLen, PRUint32 aPos)
+{
+  PRUnichar quote = aStr[aPos];
+  PRUint32 i = aPos + 1;
+  while (i < aLen) {
+    if (aStr[i] == '\\') {
+      i += 2;
+      continue;
+    }
+    if (aStr[i] == quote)
+      return i + 1;
+    ++i;
+  }
+  return aLen;
+}
+
+// Collect every "--name: value" declaration of a stylesheet's text.
+static void RZCollectCustomProps(const nsAString& aText)
+{
+  nsPromiseFlatString text(aText);
+  const PRUnichar* s = text.get();
+  PRUint32 len = text.Length();
+  PRUint32 i = 0;
+  while (i < len) {
+    PRUnichar c = s[i];
+    if (c == '/' && i + 1 < len && s[i + 1] == '*') {
+      i = RZSkipComment(s, len, i);
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      i = RZSkipString(s, len, i);
+      continue;
+    }
+    if (c == '-' && i + 1 < len && s[i + 1] == '-') {
+      PRUint32 nameStart = i;
+      i += 2;
+      while (i < len && RZIsIdentChar(s[i]))
+        ++i;
+      nsAutoString name;
+      name.Append(s + nameStart, i - nameStart);
+      PRUint32 j = i;
+      while (j < len && RZIsSpace(s[j]))
+        ++j;
+      if (j < len && s[j] == ':') {
+        ++j;
+        PRUint32 valueStart = j;
+        PRInt32 depth = 0;
+        while (j < len) {
+          PRUnichar d = s[j];
+          if (d == '/' && j + 1 < len && s[j + 1] == '*') {
+            j = RZSkipComment(s, len, j);
+            continue;
+          }
+          if (d == '"' || d == '\'') {
+            j = RZSkipString(s, len, j);
+            continue;
+          }
+          if (d == '(' || d == '[' || d == '{') {
+            ++depth;
+          }
+          else if (d == ')' || d == ']') {
+            if (depth > 0)
+              --depth;
+          }
+          else if (d == '}') {
+            if (depth == 0)
+              break;
+            --depth;
+          }
+          else if (d == ';' && depth == 0) {
+            break;
+          }
+          ++j;
+        }
+        nsAutoString value;
+        value.Append(s + valueStart, j - valueStart);
+        RZTrim(value);
+        gRZCustomProps.Set(name, value);
+        i = j;
+        continue;
+      }
+      continue;
+    }
+    ++i;
+  }
+}
+
+// Copy aText to aOut, replacing every var(--name[, fallback]) with the value
+// of the custom property (recursively, so a value may itself contain var()).
+// Comments and strings are copied untouched.
+static void RZSubstituteVars(const nsAString& aText, nsAString& aOut, PRInt32 aDepth)
+{
+  nsPromiseFlatString text(aText);
+  const PRUnichar* s = text.get();
+  PRUint32 len = text.Length();
+  PRUint32 i = 0;
+  while (i < len) {
+    PRUnichar c = s[i];
+    if (c == '/' && i + 1 < len && s[i + 1] == '*') {
+      PRUint32 end = RZSkipComment(s, len, i);
+      aOut.Append(s + i, end - i);
+      i = end;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      PRUint32 end = RZSkipString(s, len, i);
+      aOut.Append(s + i, end - i);
+      i = end;
+      continue;
+    }
+    if ((c == 'v' || c == 'V') && i + 3 < len &&
+        (s[i + 1] == 'a' || s[i + 1] == 'A') &&
+        (s[i + 2] == 'r' || s[i + 2] == 'R') && s[i + 3] == '(' &&
+        (i == 0 || !RZIsIdentChar(s[i - 1]))) {
+      PRUint32 open = i + 3;
+      PRUint32 j = open + 1;
+      PRInt32 depth = 0;
+      PRUint32 comma = 0;
+      while (j < len) {
+        PRUnichar d = s[j];
+        if (d == '"' || d == '\'') {
+          j = RZSkipString(s, len, j);
+          continue;
+        }
+        if (d == '/' && j + 1 < len && s[j + 1] == '*') {
+          j = RZSkipComment(s, len, j);
+          continue;
+        }
+        if (d == '(') {
+          ++depth;
+        }
+        else if (d == ')') {
+          if (depth == 0)
+            break;
+          --depth;
+        }
+        else if (d == ',' && depth == 0 && comma == 0) {
+          comma = j + 1;
+        }
+        ++j;
+      }
+      if (j >= len) {
+        // Unterminated var(: leave the rest of the text alone
+        aOut.Append(s + i, len - i);
+        return;
+      }
+      PRUint32 nameEnd = comma ? comma - 1 : j;
+      nsAutoString name;
+      name.Append(s + open + 1, nameEnd - (open + 1));
+      RZTrim(name);
+
+      nsAutoString value;
+      PRBool found = PR_FALSE;
+      if (aDepth < 10 && !name.IsEmpty())
+        found = gRZCustomProps.Get(name, value);
+      if (!found && comma && aDepth < 10) {
+        value.Append(s + comma, j - comma);
+        RZTrim(value);
+        found = PR_TRUE;
+      }
+      if (found) {
+        nsAutoString substituted;
+        RZSubstituteVars(value, substituted, aDepth + 1);
+        aOut.Append(substituted);
+      }
+      else {
+        // Unresolved: expand to something no property accepts, so that the
+        // declaration is dropped (like CSS' "invalid at computed-value time").
+        aOut.Append(NS_LITERAL_STRING("-rz-invalid-var"));
+      }
+      i = j + 1;
+      continue;
+    }
+    aOut.Append(c);
+    ++i;
+  }
+}
+
+// Cheap test for "does this text contain var(" ?
+static PRBool RZHasVarReference(const nsAString& aText)
+{
+  nsPromiseFlatString text(aText);
+  const PRUnichar* s = text.get();
+  PRUint32 len = text.Length();
+  for (PRUint32 i = 0; i + 3 < len; ++i) {
+    if ((s[i] == 'v' || s[i] == 'V') &&
+        (s[i + 1] == 'a' || s[i + 1] == 'A') &&
+        (s[i + 2] == 'r' || s[i + 2] == 'R') && s[i + 3] == '(')
+      return PR_TRUE;
+  }
+  return PR_FALSE;
+}
+
+// Substitute var() references in a piece of CSS text (a stylesheet, a style
+// attribute or a single declaration).
+static void RZSubstituteVarsInText(const nsAString& aIn, nsAutoString& aOut)
+{
+  if (!RZHasVarReference(aIn)) {
+    aOut = aIn;
+    return;
+  }
+  RZSubstituteVars(aIn, aOut, 0);
+}
+
+//----------------------------------------------------------------------
+// One value inside a calc() expression: either a plain number (used as a
+// factor) or a length / percentage together with the sign of its term.
+
+struct RZCalcValue {
+  PRInt32 kind;     // 0 = number, 1 = length, 2 = percentage
+  PRInt32 sign;     // +1 / -1, only used for terms of a sum
+  float number;
+  nsCSSValue value;
+  RZCalcValue() : kind(0), sign(1), number(0.0f) {}
+};
+
+// Scale a length (or a nested calc() sum of lengths) by a plain factor.
+static void RZScaleCalcValue(nsCSSValue& aValue, float aFactor)
+{
+  if (eCSSUnit_Calc == aValue.GetUnit()) {
+    nsCSSValue::Array* arr = aValue.GetArrayValue();
+    PRInt32 count = arr->Item(0).GetIntValue();
+    for (PRInt32 i = 0; i < count; ++i) {
+      RZScaleCalcValue(arr->Item(1 + 2 * i), aFactor);
+    }
+  }
+  else if (eCSSUnit_Percent == aValue.GetUnit()) {
+    aValue.SetPercentValue(aValue.GetPercentValue() * aFactor);
+  }
+  else {
+    aValue.SetFloatValue(aValue.GetFloatValue() * aFactor, aValue.GetUnit());
+  }
+}
 
 //----------------------------------------------------------------------
 
@@ -300,6 +642,10 @@ protected:
   // aliases, see nsCSSProps.cpp)
   PRBool ParseFlex(nsresult& aErrorCode);
   PRBool ParseOrder(nsresult& aErrorCode);
+  // CSS3 calc(): the "calc(" token has already been consumed.
+  PRBool ParseCalc(nsresult& aErrorCode, nsCSSValue& aValue);
+  PRBool ParseCalcValue(nsresult& aErrorCode, RZCalcValue& aResult);
+  PRBool ParseCalcProduct(nsresult& aErrorCode, RZCalcValue& aResult);
   PRBool ParseBackgroundPosition(nsresult& aErrorCode);
   PRBool ParseBorderColor(nsresult& aErrorCode);
   PRBool ParseBorderColors(nsresult& aErrorCode,
@@ -691,7 +1037,31 @@ CSSParserImpl::Parse(nsIUnicharInputStream* aInput,
   
   nsresult errorCode = NS_OK;
 
-  nsresult result = InitScanner(aInput, aSheetURI, aLineNumber, aBaseURI);
+  // RZ: read the whole sheet into a string first, so that the custom property
+  // ("--name: value") pre-pass can see all of it before the real parse.
+  nsAutoString sheetText;
+  {
+    PRUnichar chunk[4096];
+    PRUint32 chunkLen = 0;
+    while (NS_SUCCEEDED(aInput->Read(chunk, NS_ARRAY_LENGTH(chunk), &chunkLen)) &&
+           chunkLen > 0) {
+      sheetText.Append(chunk, chunkLen);
+    }
+  }
+  if (aSheetURI) {
+    nsCAutoString host;
+    aSheetURI->GetHost(host);
+    if (!gRZCustomPropsHost.Equals(host)) {
+      // A different site: do not let its variables leak into this one.
+      gRZCustomProps.Clear();
+      gRZCustomPropsHost = host;
+    }
+  }
+  RZCollectCustomProps(sheetText);
+  nsAutoString sheetTextExpanded;
+  RZSubstituteVarsInText(sheetText, sheetTextExpanded);
+
+  nsresult result = InitScanner(sheetTextExpanded, aSheetURI, aLineNumber, aBaseURI);
   if (! NS_SUCCEEDED(result)) {
     return result;
   }
@@ -762,8 +1132,11 @@ CSSParserImpl::ParseStyleAttribute(const nsAString& aAttributeValue,
 {
   NS_ASSERTION(nsnull != aBaseURL, "need base URL");
 
+  nsAutoString attributeValueExpanded;
+  RZSubstituteVarsInText(aAttributeValue, attributeValueExpanded);
+
   nsresult rv =
-    InitScanner(aAttributeValue, aDocURL, 0, aBaseURL); // XXX line number
+    InitScanner(attributeValueExpanded, aDocURL, 0, aBaseURL); // XXX line number
   if (! NS_SUCCEEDED(rv)) {
     return rv;
   }
@@ -817,7 +1190,10 @@ CSSParserImpl::ParseAndAppendDeclaration(const nsAString&  aBuffer,
 //  NS_ASSERTION(nsnull != aBaseURL, "need base URL");
   *aChanged = PR_FALSE;
 
-  nsresult rv = InitScanner(aBuffer, aSheetURL, 0, aBaseURL);
+  nsAutoString bufferExpanded;
+  RZSubstituteVarsInText(aBuffer, bufferExpanded);
+
+  nsresult rv = InitScanner(bufferExpanded, aSheetURL, 0, aBaseURL);
   if (! NS_SUCCEEDED(rv)) {
     return rv;
   }
@@ -867,7 +1243,10 @@ CSSParserImpl::ParseRule(const nsAString& aRule,
   NS_ASSERTION(nsnull != aBaseURL, "need base URL");
   NS_ENSURE_ARG_POINTER(aResult);
 
-  nsresult rv = InitScanner(aRule, aSheetURL, 0, aBaseURL);
+  nsAutoString ruleExpanded;
+  RZSubstituteVarsInText(aRule, ruleExpanded);
+
+  nsresult rv = InitScanner(ruleExpanded, aSheetURL, 0, aBaseURL);
   if (NS_FAILED(rv)) {
     return rv;
   }
@@ -965,7 +1344,10 @@ CSSParserImpl::ParseProperty(const nsCSSProperty aPropID,
   NS_ASSERTION(nsnull != aDeclaration, "Need declaration to parse into!");
   *aChanged = PR_FALSE;
 
-  nsresult rv = InitScanner(aPropValue, aSheetURL, 0, aBaseURL);
+  nsAutoString propValueExpanded;
+  RZSubstituteVarsInText(aPropValue, propValueExpanded);
+
+  nsresult rv = InitScanner(propValueExpanded, aSheetURL, 0, aBaseURL);
   if (NS_FAILED(rv)) {
     return rv;
   }
@@ -3515,6 +3897,15 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     return PR_FALSE;
   }
 
+  // Custom properties ("--name: value") are collected by the pre-pass at the
+  // top of this file (RZCollectCustomProps); they have no nsCSSValue
+  // representation, so the declaration itself is skipped here (returning
+  // false makes the caller skip the declaration, without reporting an error).
+  if (propertyName.Length() > 2 && propertyName.get()[0] == '-' &&
+      propertyName.get()[1] == '-') {
+    return PR_FALSE;
+  }
+
   // Map property name to it's ID and then parse the property
   nsCSSProperty propID = nsCSSProps::LookupProperty(propertyName);
   // The CSS flexbox shorthands "flex" and "order" are not plain aliases of a
@@ -3994,6 +4385,15 @@ PRBool CSSParserImpl::ParseVariant(nsresult& aErrorCode, nsCSSValue& aValue,
     return PR_FALSE;
   }
   nsCSSToken* tk = &mToken;
+  // CSS3 calc() in a length (or percentage) value.
+  if ((eCSSToken_Function == tk->mType) &&
+      tk->mIdent.LowerCaseEqualsLiteral("calc") &&
+      ((aVariantMask & (VARIANT_LENGTH | VARIANT_PERCENT)) != 0)) {
+    if (ParseCalc(aErrorCode, aValue)) {
+      return PR_TRUE;
+    }
+    return PR_FALSE;
+  }
   if (((aVariantMask & (VARIANT_AHK | VARIANT_NORMAL | VARIANT_NONE)) != 0) &&
       (eCSSToken_Ident == tk->mType)) {
     nsCSSKeyword keyword = nsCSSKeywords::LookupKeyword(tk->mIdent);
@@ -6187,6 +6587,194 @@ PRBool CSSParserImpl::ParseOrder(nsresult& aErrorCode)
   nsCSSValue group;
   group.SetIntValue(order + 1, eCSSUnit_Integer);
   AppendValue(eCSSProperty_box_ordinal_group, group);
+  return PR_TRUE;
+}
+
+//----------------------------------------------------------------------
+// calc() support: sums of lengths (px, in, cm, mm, pt, pc, em, ex, rem) with
+// the usual * and / by plain numbers, and parenthesized sub-expressions.
+// Percentages are only accepted when every term is a percentage (the sum is
+// then folded into a plain percentage).  A mix of percentages and lengths
+// cannot be represented in this engine (the layout code resolves percentages
+// against a base size it only knows later), so such a declaration is dropped.
+// The "calc(" function token has already been consumed.
+
+PRBool CSSParserImpl::ParseCalcValue(nsresult& aErrorCode, RZCalcValue& aResult)
+{
+  if (!GetToken(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+  nsCSSToken* tk = &mToken;
+  if (eCSSToken_Number == tk->mType) {
+    aResult.kind = 0;
+    aResult.number = tk->mNumber;
+    return PR_TRUE;
+  }
+  if (eCSSToken_Percentage == tk->mType) {
+    aResult.kind = 2;
+    aResult.value.SetPercentValue(tk->mNumber);
+    return PR_TRUE;
+  }
+  if (eCSSToken_Dimension == tk->mType) {
+    nsCSSValue length;
+    if (!TranslateDimension(aErrorCode, length, VARIANT_LENGTH,
+                            tk->mNumber, tk->mIdent)) {
+      return PR_FALSE;
+    }
+    aResult.kind = 1;
+    aResult.value = length;
+    return PR_TRUE;
+  }
+  if (eCSSToken_Symbol == tk->mType && '(' == tk->mSymbol) {
+    // Let ParseCalc consume the '(' (and the matching ')').
+    UngetToken();
+    if (!ParseCalc(aErrorCode, aResult.value))
+      return PR_FALSE;
+    if (eCSSUnit_Calc == aResult.value.GetUnit())
+      aResult.kind = 1;
+    else if (eCSSUnit_Percent == aResult.value.GetUnit())
+      aResult.kind = 2;
+    else
+      return PR_FALSE;
+    return PR_TRUE;
+  }
+  if (eCSSToken_Function == tk->mType &&
+      tk->mIdent.LowerCaseEqualsLiteral("calc")) {
+    if (!ParseCalc(aErrorCode, aResult.value))
+      return PR_FALSE;
+    if (eCSSUnit_Calc == aResult.value.GetUnit())
+      aResult.kind = 1;
+    else if (eCSSUnit_Percent == aResult.value.GetUnit())
+      aResult.kind = 2;
+    else
+      return PR_FALSE;
+    return PR_TRUE;
+  }
+  UngetToken();
+  return PR_FALSE;
+}
+
+PRBool CSSParserImpl::ParseCalcProduct(nsresult& aErrorCode, RZCalcValue& aResult)
+{
+  if (!ParseCalcValue(aErrorCode, aResult)) {
+    return PR_FALSE;
+  }
+  for (;;) {
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      return PR_FALSE;
+    }
+    if (eCSSToken_Symbol != mToken.mType ||
+        ('*' != mToken.mSymbol && '/' != mToken.mSymbol)) {
+      UngetToken();
+      return PR_TRUE;
+    }
+    PRUnichar op = mToken.mSymbol;
+    RZCalcValue rhs;
+    if (!ParseCalcValue(aErrorCode, rhs)) {
+      return PR_FALSE;
+    }
+    if ('*' == op) {
+      if (0 == aResult.kind && 0 == rhs.kind) {
+        aResult.number *= rhs.number;
+      }
+      else if (0 != aResult.kind && 0 == rhs.kind) {
+        RZScaleCalcValue(aResult.value, rhs.number);
+      }
+      else if (0 == aResult.kind && 0 != rhs.kind) {
+        RZScaleCalcValue(rhs.value, aResult.number);
+        aResult = rhs;
+      }
+      else {
+        return PR_FALSE;   // length * length
+      }
+    }
+    else {
+      if (0 != rhs.kind || 0.0f == rhs.number) {
+        return PR_FALSE;
+      }
+      if (0 == aResult.kind) {
+        aResult.number /= rhs.number;
+      }
+      else {
+        RZScaleCalcValue(aResult.value, 1.0f / rhs.number);
+      }
+    }
+  }
+}
+
+PRBool CSSParserImpl::ParseCalc(nsresult& aErrorCode, nsCSSValue& aValue)
+{
+  RZCalcValue terms[16];
+  PRInt32 count = 0;
+  PRInt32 sign = 1;
+
+  // A "calc(" function token does not consume the '(' that follows the name,
+  // so eat it here (same as ParseCounter does for "counter(").
+  if (!ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
+    return PR_FALSE;
+  }
+
+  for (;;) {
+    if (count >= PRInt32(NS_ARRAY_LENGTH(terms))) {
+      return PR_FALSE;
+    }
+    if (!ParseCalcProduct(aErrorCode, terms[count])) {
+      return PR_FALSE;
+    }
+    terms[count].sign = sign;
+    ++count;
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      return PR_FALSE;
+    }
+    if (eCSSToken_Symbol == mToken.mType && ')' == mToken.mSymbol) {
+      break;
+    }
+    if (eCSSToken_Symbol == mToken.mType && '+' == mToken.mSymbol) {
+      sign = 1;
+      continue;
+    }
+    if (eCSSToken_Symbol == mToken.mType && '-' == mToken.mSymbol) {
+      sign = -1;
+      continue;
+    }
+    return PR_FALSE;
+  }
+
+  PRBool allPercent = PR_TRUE;
+  PRBool allLength = PR_TRUE;
+  PRInt32 i;
+  for (i = 0; i < count; ++i) {
+    if (2 != terms[i].kind)
+      allPercent = PR_FALSE;
+    if (1 != terms[i].kind)
+      allLength = PR_FALSE;
+  }
+
+  if (allPercent) {
+    float sum = 0.0f;
+    for (i = 0; i < count; ++i) {
+      float v = terms[i].value.GetPercentValue();
+      sum += (terms[i].sign < 0) ? -v : v;
+    }
+    aValue.SetPercentValue(sum);
+    return PR_TRUE;
+  }
+  if (!allLength) {
+    // A mix of lengths and percentages (or a bare number) cannot be
+    // expressed as an nsStyleCoord without layout-time support.
+    return PR_FALSE;
+  }
+
+  nsCSSValue::Array* arr = nsCSSValue::Array::Create(PRUint16(1 + 2 * count));
+  if (!arr) {
+    return PR_FALSE;
+  }
+  arr->Item(0).SetIntValue(count, eCSSUnit_Integer);
+  for (i = 0; i < count; ++i) {
+    arr->Item(PRUint16(1 + 2 * i)) = terms[i].value;
+    arr->Item(PRUint16(2 + 2 * i)).SetIntValue(terms[i].sign, eCSSUnit_Enumerated);
+  }
+  aValue.SetArrayValue(arr, eCSSUnit_Calc);
   return PR_TRUE;
 }
 

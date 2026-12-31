@@ -105,6 +105,11 @@ enum nsCSSUnit {
   // Proportional Unit (for columns in tables)
   eCSSUnit_Proportional = 950, 
 
+  // CSS3 calc() expression: (nsCSSValue::Array*) sum of length terms.
+  // Item 0 is an Integer with the number of terms, then every term is
+  // stored as two items: the length value and an Enumerated sign (+1/-1).
+  eCSSUnit_Calc         = 951,
+
   // Angular units
   eCSSUnit_Degree       = 1000,    // (float) 360 per circle
   eCSSUnit_Grad         = 1001,    // (float) 400 per circle
@@ -161,7 +166,8 @@ public:
 
   nsCSSUnit GetUnit() const { return mUnit; };
   PRBool    IsLengthUnit() const
-    { return PRBool((eCSSUnit_Inch <= mUnit) && (mUnit <= eCSSUnit_Proportional)); }
+    { return PRBool(((eCSSUnit_Inch <= mUnit) && (mUnit <= eCSSUnit_Proportional)) ||
+                    (mUnit == eCSSUnit_Calc)); }
   PRBool    IsFixedLengthUnit() const  
     { return PRBool((eCSSUnit_Inch <= mUnit) && (mUnit <= eCSSUnit_Cicero)); }
   PRBool    IsRelativeLengthUnit() const  

@@ -448,6 +448,22 @@ PRBool nsCSSDeclaration::AppendCSSValueToString(nsCSSProperty aProperty, const n
     tmpStr.AppendFloat(aValue.GetPercentValue() * 100.0f);
     aResult.Append(tmpStr);
   }
+  else if (eCSSUnit_Calc == unit) {
+    // calc(): item 0 is the number of terms, then (value, sign) pairs
+    nsCSSValue::Array *array = aValue.GetArrayValue();
+    PRInt32 count = array->Item(0).GetIntValue();
+    aResult.AppendLiteral("calc(");
+    for (PRInt32 i = 0; i < count; ++i) {
+      if (i > 0) {
+        if (array->Item(PRUint16(2 + 2 * i)).GetIntValue() < 0)
+          aResult.AppendLiteral(" - ");
+        else
+          aResult.AppendLiteral(" + ");
+      }
+      AppendCSSValueToString(aProperty, array->Item(PRUint16(1 + 2 * i)), aResult);
+    }
+    aResult.AppendLiteral(")");
+  }
   else if (eCSSUnit_Percent < unit) {  // length unit
     nsAutoString tmpStr;
     tmpStr.AppendFloat(aValue.GetFloatValue());

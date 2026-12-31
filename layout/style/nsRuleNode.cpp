@@ -217,6 +217,21 @@ nscoord CalcLength(const nsCSSValue& aValue,
                    PRBool& aInherited)
 {
   NS_ASSERTION(aValue.IsLengthUnit(), "not a length unit");
+  if (aValue.GetUnit() == eCSSUnit_Calc) {
+    // calc(): a sum of length terms (see CSSParserImpl::ParseCalc)
+    nsCSSValue::Array* arr = aValue.GetArrayValue();
+    PRInt32 count = arr->Item(0).GetIntValue();
+    nscoord total = 0;
+    for (PRInt32 i = 0; i < count; ++i) {
+      nscoord term = CalcLength(arr->Item(1 + 2 * i), aFont, aStyleContext,
+                                aPresContext, aInherited);
+      if (arr->Item(2 + 2 * i).GetIntValue() < 0)
+        total -= term;
+      else
+        total += term;
+    }
+    return total;
+  }
   if (aValue.IsFixedLengthUnit()) {
     return aValue.GetLengthTwips();
   }
@@ -1960,7 +1975,8 @@ nsRuleNode::SetFont(nsPresContext* aPresContext, nsStyleContext* aContext,
     }
     aFont->mSize = fontSize;
     zoom = aFontData.mSize.IsFixedLengthUnit() ||
-           aFontData.mSize.GetUnit() == eCSSUnit_Pixel;
+           aFontData.mSize.GetUnit() == eCSSUnit_Pixel ||
+           aFontData.mSize.GetUnit() == eCSSUnit_Calc;
   }
   else if (eCSSUnit_Percent == aFontData.mSize.GetUnit()) {
     aInherited = PR_TRUE;
@@ -2271,7 +2287,8 @@ nsRuleNode::ComputeTextData(nsStyleStruct* aStartStruct,
              SETCOORD_LH | SETCOORD_FACTOR | SETCOORD_NORMAL,
              aContext, mPresContext, inherited);
     if (textData.mLineHeight.IsFixedLengthUnit() ||
-        textData.mLineHeight.GetUnit() == eCSSUnit_Pixel) {
+        textData.mLineHeight.GetUnit() == eCSSUnit_Pixel ||
+        textData.mLineHeight.GetUnit() == eCSSUnit_Calc) {
       nscoord lh = nsStyleFont::ZoomText(mPresContext,
                                          text->mLineHeight.GetCoordValue());
       nscoord minimumFontSize =
