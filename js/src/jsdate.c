@@ -1940,6 +1940,72 @@ static JSFunctionSpec date_static_methods[] = {
     {0,0,0,0,0}
 };
 
+/*
+ * ECMA-262 5th ed. 15.9.5.43: Date.prototype.toISOString.  Years outside
+ * [0, 9999] use the expanded +YYYYYY / -YYYYYY form.
+ */
+static JSBool
+date_toISOString(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                 jsval *rval)
+{
+    char buf[64];
+    JSString *str;
+    jsdouble *date, temp, yr, mo, da, ho, mi, se, ms;
+    int year;
+
+    date = date_getProlog(cx, obj, argv);
+    if (!date)
+        return JS_FALSE;
+    if (!JSDOUBLE_IS_FINITE(*date)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_INVALID_DATE_TO_ISO);
+        return JS_FALSE;
+    }
+
+    temp = *date;
+    yr = YearFromTime(temp);
+    mo = MonthFromTime(temp) + 1;
+    da = DateFromTime(temp);
+    ho = HourFromTime(temp);
+    mi = MinFromTime(temp);
+    se = SecFromTime(temp);
+    ms = msFromTime(temp);
+
+    if (yr >= 0 && yr <= 9999) {
+        JS_snprintf(buf, sizeof buf, "%.4d-%.2d-%.2dT%.2d:%.2d:%.2d.%.3dZ",
+                    (int) yr, (int) mo, (int) da, (int) ho, (int) mi,
+                    (int) se, (int) ms);
+    } else {
+        year = (int) yr;
+        JS_snprintf(buf, sizeof buf,
+                    "%s%.6d-%.2d-%.2dT%.2d:%.2d:%.2d.%.3dZ",
+                    (year < 0) ? "-" : "+", (year < 0) ? -year : year,
+                    (int) mo, (int) da, (int) ho, (int) mi, (int) se,
+                    (int) ms);
+    }
+    str = JS_NewStringCopyZ(cx, buf);
+    if (!str)
+        return JS_FALSE;
+    *rval = STRING_TO_JSVAL(str);
+    return JS_TRUE;
+}
+
+/* ECMA-262 5th ed. 15.9.5.44: Date.prototype.toJSON */
+static JSBool
+date_toJSON(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble *date;
+
+    date = date_getProlog(cx, obj, argv);
+    if (!date)
+        return JS_FALSE;
+    if (!JSDOUBLE_IS_FINITE(*date)) {
+        *rval = JSVAL_NULL;
+        return JS_TRUE;
+    }
+    return date_toISOString(cx, obj, argc, argv, rval);
+}
+
 static JSFunctionSpec date_methods[] = {
     {"getTime",             date_getTime,           0,0,0 },
     {"getTimezoneOffset",   date_getTimezoneOffset, 0,0,0 },
@@ -1977,6 +2043,8 @@ static JSFunctionSpec date_methods[] = {
     {"setMilliseconds",     date_setMilliseconds,   1,0,0 },
     {"setUTCMilliseconds",  date_setUTCMilliseconds,1,0,0 },
     {"toUTCString",         date_toGMTString,       0,0,0 },
+    {"toISOString",         date_toISOString,       0,0,0 },
+    {"toJSON",              date_toJSON,            1,0,0 },
     {js_toLocaleString_str, date_toLocaleString,    0,0,0 },
     {"toLocaleDateString",  date_toLocaleDateString,0,0,0 },
     {"toLocaleTimeString",  date_toLocaleTimeString,0,0,0 },

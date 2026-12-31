@@ -473,6 +473,107 @@ math_toSource(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 }
 #endif
 
+/*
+ * Snap a result that is within rounding noise of an integer back onto that
+ * integer, so that e.g. Math.log2(8) and Math.cbrt(27) come out exact.
+ */
+static jsdouble
+math_snapInteger(jsdouble z)
+{
+    jsdouble r;
+
+    if (!JSDOUBLE_IS_FINITE(z))
+        return z;
+    r = fd_floor(z + 0.5);
+    if (fd_fabs(z - r) <= 1e-12 * (fd_fabs(z) + 1.0))
+        return r;
+    return z;
+}
+
+static JSBool
+math_trunc(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, (argc > 0) ? argv[0] : JSVAL_VOID, &x))
+        return JS_FALSE;
+    z = (x < 0) ? fd_ceil(x) : fd_floor(x);
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_sign(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, (argc > 0) ? argv[0] : JSVAL_VOID, &x))
+        return JS_FALSE;
+    if (x != x)
+        z = x;                  /* NaN */
+    else if (x > 0)
+        z = 1.0;
+    else if (x < 0)
+        z = -1.0;
+    else
+        z = x;                  /* +0 or -0 */
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_log2(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, (argc > 0) ? argv[0] : JSVAL_VOID, &x))
+        return JS_FALSE;
+    z = math_snapInteger(fd_log(x) / fd_log(2.0));
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_log10(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, (argc > 0) ? argv[0] : JSVAL_VOID, &x))
+        return JS_FALSE;
+    z = math_snapInteger(fd_log(x) / fd_log(10.0));
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_cbrt(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, (argc > 0) ? argv[0] : JSVAL_VOID, &x))
+        return JS_FALSE;
+    if (x == 0 || x != x)
+        z = x;
+    else if (x < 0)
+        z = -fd_pow(-x, 1.0 / 3.0);
+    else
+        z = fd_pow(x, 1.0 / 3.0);
+    z = math_snapInteger(z);
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_hypot(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, sum, z;
+    uintN i;
+
+    sum = 0.0;
+    for (i = 0; i < argc; i++) {
+        if (!js_ValueToNumber(cx, argv[i], &x))
+            return JS_FALSE;
+        sum += x * x;
+    }
+    z = fd_sqrt(sum);
+    return js_NewNumberValue(cx, z, rval);
+}
+
 static JSFunctionSpec math_static_methods[] = {
 #if JS_HAS_TOSOURCE
     {js_toSource_str,   math_toSource,          0, 0, 0},
@@ -495,6 +596,12 @@ static JSFunctionSpec math_static_methods[] = {
     {"sin",             math_sin,               1, 0, 0},
     {"sqrt",            math_sqrt,              1, 0, 0},
     {"tan",             math_tan,               1, 0, 0},
+    {"trunc",           math_trunc,             1, 0, 0},
+    {"sign",            math_sign,              1, 0, 0},
+    {"log2",            math_log2,              1, 0, 0},
+    {"log10",           math_log10,             1, 0, 0},
+    {"cbrt",            math_cbrt,              1, 0, 0},
+    {"hypot",           math_hypot,             2, 0, 0},
     {0,0,0,0,0}
 };
 

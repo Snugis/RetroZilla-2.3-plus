@@ -489,6 +489,74 @@ num_toPrecision(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rv
     return num_to(cx, obj, argc, argv, rval, DTOSTR_STANDARD, DTOSTR_PRECISION, 1, MAX_PRECISION, 0);
 }
 
+/* ES6 Number.isNaN / isFinite / isInteger / parseInt / parseFloat */
+static JSBool
+num_isNaNStatic(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                jsval *rval)
+{
+    jsval v = (argc > 0) ? argv[0] : JSVAL_VOID;
+
+    *rval = BOOLEAN_TO_JSVAL(JSVAL_IS_DOUBLE(v) &&
+                             JSDOUBLE_IS_NaN(*JSVAL_TO_DOUBLE(v)));
+    return JS_TRUE;
+}
+
+static JSBool
+num_isFiniteStatic(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                   jsval *rval)
+{
+    jsval v = (argc > 0) ? argv[0] : JSVAL_VOID;
+    JSBool isFinite = JS_FALSE;
+
+    if (JSVAL_IS_INT(v))
+        isFinite = JS_TRUE;
+    else if (JSVAL_IS_DOUBLE(v) && JSDOUBLE_IS_FINITE(*JSVAL_TO_DOUBLE(v)))
+        isFinite = JS_TRUE;
+    *rval = BOOLEAN_TO_JSVAL(isFinite);
+    return JS_TRUE;
+}
+
+static JSBool
+num_isInteger(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+              jsval *rval)
+{
+    jsval v = (argc > 0) ? argv[0] : JSVAL_VOID;
+    jsdouble d;
+    JSBool isInt = JS_FALSE;
+
+    if (JSVAL_IS_INT(v)) {
+        isInt = JS_TRUE;
+    } else if (JSVAL_IS_DOUBLE(v)) {
+        d = *JSVAL_TO_DOUBLE(v);
+        isInt = JSDOUBLE_IS_FINITE(d) && js_DoubleToInteger(d) == d;
+    }
+    *rval = BOOLEAN_TO_JSVAL(isInt);
+    return JS_TRUE;
+}
+
+static JSBool
+num_parseIntStatic(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                   jsval *rval)
+{
+    return num_parseInt(cx, obj, argc, argv, rval);
+}
+
+static JSBool
+num_parseFloatStatic(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                     jsval *rval)
+{
+    return num_parseFloat(cx, obj, argc, argv, rval);
+}
+
+static JSFunctionSpec number_static_methods[] = {
+    {"isNaN",               num_isNaNStatic,     1, 0, 0},
+    {"isFinite",            num_isFiniteStatic,  1, 0, 0},
+    {"isInteger",           num_isInteger,       1, 0, 0},
+    {"parseInt",            num_parseIntStatic,  2, 0, 0},
+    {"parseFloat",          num_parseFloatStatic,1, 0, 0},
+    {0,0,0,0,0}
+};
+
 static JSFunctionSpec number_methods[] = {
 #if JS_HAS_TOSOURCE
     {js_toSource_str,       num_toSource,       0,JSFUN_THISP_NUMBER,0},
@@ -632,6 +700,8 @@ js_InitNumberClass(JSContext *cx, JSObject *obj)
         return NULL;
     OBJ_SET_SLOT(cx, proto, JSSLOT_PRIVATE, JSVAL_ZERO);
     if (!JS_DefineConstDoubles(cx, ctor, number_constants))
+        return NULL;
+    if (!JS_DefineFunctions(cx, ctor, number_static_methods))
         return NULL;
 
     /* ECMA 15.1.1.1 */

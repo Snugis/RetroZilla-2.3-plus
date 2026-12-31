@@ -2261,6 +2261,278 @@ str_trim(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     return JS_TRUE;
 }
 
+/* True if the two jschar regions are equal. */
+static JSBool
+str_regionEquals(const jschar *a, const jschar *b, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        if (a[i] != b[i])
+            return JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
+/* Clamp a jsval to [0, max] as a string offset. */
+static JSBool
+str_toOffset(JSContext *cx, jsval v, size_t max, size_t *offp)
+{
+    jsdouble d;
+
+    if (!js_ValueToNumber(cx, v, &d))
+        return JS_FALSE;
+    d = js_DoubleToInteger(d);
+    if (d < 0)
+        d = 0;
+    if (d > (jsdouble) max)
+        d = (jsdouble) max;
+    *offp = (size_t) d;
+    return JS_TRUE;
+}
+
+/* ES6 String.prototype.startsWith(searchString[, position]) */
+static JSBool
+str_startsWith(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+               jsval *rval)
+{
+    JSString *str, *pat;
+    const jschar *chars, *pchars;
+    size_t length, plen, pos;
+
+    str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+    if (!str)
+        return JS_FALSE;
+    argv[-1] = STRING_TO_JSVAL(str);
+    pat = js_ValueToString(cx, argc > 0 ? argv[0] : JSVAL_VOID);
+    if (!pat)
+        return JS_FALSE;
+
+    chars = JSSTRING_CHARS(str);
+    length = JSSTRING_LENGTH(str);
+    pos = 0;
+    if (argc > 1 && argv[1] != JSVAL_VOID) {
+        if (!str_toOffset(cx, argv[1], length, &pos))
+            return JS_FALSE;
+    }
+    pchars = JSSTRING_CHARS(pat);
+    plen = JSSTRING_LENGTH(pat);
+    if (plen == 0) {
+        *rval = JSVAL_TRUE;
+        return JS_TRUE;
+    }
+    if (plen > length - pos) {
+        *rval = JSVAL_FALSE;
+        return JS_TRUE;
+    }
+    *rval = str_regionEquals(chars + pos, pchars, plen) ? JSVAL_TRUE
+                                                       : JSVAL_FALSE;
+    return JS_TRUE;
+}
+
+/* ES6 String.prototype.endsWith(searchString[, endPosition]) */
+static JSBool
+str_endsWith(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSString *str, *pat;
+    const jschar *chars, *pchars;
+    size_t length, plen, end;
+
+    str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+    if (!str)
+        return JS_FALSE;
+    argv[-1] = STRING_TO_JSVAL(str);
+    pat = js_ValueToString(cx, argc > 0 ? argv[0] : JSVAL_VOID);
+    if (!pat)
+        return JS_FALSE;
+
+    chars = JSSTRING_CHARS(str);
+    length = JSSTRING_LENGTH(str);
+    end = length;
+    if (argc > 1 && argv[1] != JSVAL_VOID) {
+        if (!str_toOffset(cx, argv[1], length, &end))
+            return JS_FALSE;
+    }
+    pchars = JSSTRING_CHARS(pat);
+    plen = JSSTRING_LENGTH(pat);
+    if (plen == 0) {
+        *rval = JSVAL_TRUE;
+        return JS_TRUE;
+    }
+    if (plen > end) {
+        *rval = JSVAL_FALSE;
+        return JS_TRUE;
+    }
+    *rval = str_regionEquals(chars + (end - plen), pchars, plen) ? JSVAL_TRUE
+                                                                : JSVAL_FALSE;
+    return JS_TRUE;
+}
+
+/* ES6 String.prototype.includes(searchString[, position]) */
+static JSBool
+str_includes(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSString *str, *pat;
+    const jschar *chars, *pchars;
+    size_t length, plen, pos, i;
+
+    str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+    if (!str)
+        return JS_FALSE;
+    argv[-1] = STRING_TO_JSVAL(str);
+    pat = js_ValueToString(cx, argc > 0 ? argv[0] : JSVAL_VOID);
+    if (!pat)
+        return JS_FALSE;
+
+    chars = JSSTRING_CHARS(str);
+    length = JSSTRING_LENGTH(str);
+    pos = 0;
+    if (argc > 1 && argv[1] != JSVAL_VOID) {
+        if (!str_toOffset(cx, argv[1], length, &pos))
+            return JS_FALSE;
+    }
+    pchars = JSSTRING_CHARS(pat);
+    plen = JSSTRING_LENGTH(pat);
+    if (plen == 0) {
+        *rval = JSVAL_TRUE;
+        return JS_TRUE;
+    }
+    for (i = pos; i + plen <= length; i++) {
+        if (str_regionEquals(chars + i, pchars, plen)) {
+            *rval = JSVAL_TRUE;
+            return JS_TRUE;
+        }
+    }
+    *rval = JSVAL_FALSE;
+    return JS_TRUE;
+}
+
+/* ES6 String.prototype.repeat(count) */
+static JSBool
+str_repeat(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSString *str, *result;
+    const jschar *chars;
+    size_t length, count, total, i, j;
+    jsdouble d;
+    jschar *buf;
+
+    str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+    if (!str)
+        return JS_FALSE;
+    argv[-1] = STRING_TO_JSVAL(str);
+    if (!js_ValueToNumber(cx, argc > 0 ? argv[0] : JSVAL_VOID, &d))
+        return JS_FALSE;
+    d = js_DoubleToInteger(d);
+    if (d < 0)
+        d = 0;
+    if (d > 100000)
+        d = 100000;                 /* sanity cap */
+    count = (size_t) d;
+
+    chars = JSSTRING_CHARS(str);
+    length = JSSTRING_LENGTH(str);
+    if (count == 0 || length == 0) {
+        *rval = STRING_TO_JSVAL(cx->runtime->emptyString);
+        return JS_TRUE;
+    }
+    if (length > ((size_t) -1) / count) {
+        JS_ReportOutOfMemory(cx);
+        return JS_FALSE;
+    }
+    total = length * count;
+    buf = (jschar *) JS_malloc(cx, (total + 1) * sizeof(jschar));
+    if (!buf)
+        return JS_FALSE;
+    for (i = 0; i < count; i++) {
+        for (j = 0; j < length; j++)
+            buf[i * length + j] = chars[j];
+    }
+    buf[total] = 0;
+    result = js_NewString(cx, buf, total, 0);
+    if (!result) {
+        JS_free(cx, buf);
+        return JS_FALSE;
+    }
+    *rval = STRING_TO_JSVAL(result);
+    return JS_TRUE;
+}
+
+/* ES2017 String.prototype.padStart / padEnd */
+static JSBool
+str_padHelper(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+              jsval *rval, JSBool atStart)
+{
+    JSString *str, *pad, *result;
+    const jschar *chars, *pchars;
+    size_t length, plen, target, fill, i;
+    jsdouble d;
+    jschar *buf;
+
+    str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+    if (!str)
+        return JS_FALSE;
+    argv[-1] = STRING_TO_JSVAL(str);
+    chars = JSSTRING_CHARS(str);
+    length = JSSTRING_LENGTH(str);
+
+    if (!js_ValueToNumber(cx, argc > 0 ? argv[0] : JSVAL_VOID, &d))
+        return JS_FALSE;
+    d = js_DoubleToInteger(d);
+    if (d <= (jsdouble) length) {
+        *rval = STRING_TO_JSVAL(str);
+        return JS_TRUE;
+    }
+    if (d > 1000000)
+        d = 1000000;                /* sanity cap */
+    target = (size_t) d;
+
+    pad = NULL;
+    if (argc > 1 && argv[1] != JSVAL_VOID) {
+        pad = js_ValueToString(cx, argv[1]);
+        if (!pad)
+            return JS_FALSE;
+    }
+    pchars = pad ? JSSTRING_CHARS(pad) : NULL;
+    plen = pad ? JSSTRING_LENGTH(pad) : 0;
+
+    fill = target - length;
+    buf = (jschar *) JS_malloc(cx, (target + 1) * sizeof(jschar));
+    if (!buf)
+        return JS_FALSE;
+    if (atStart) {
+        for (i = 0; i < fill; i++)
+            buf[i] = plen ? pchars[i % plen] : (jschar) 0x20;
+        for (i = 0; i < length; i++)
+            buf[fill + i] = chars[i];
+    } else {
+        for (i = 0; i < length; i++)
+            buf[i] = chars[i];
+        for (i = 0; i < fill; i++)
+            buf[length + i] = plen ? pchars[i % plen] : (jschar) 0x20;
+    }
+    buf[target] = 0;
+    result = js_NewString(cx, buf, target, 0);
+    if (!result) {
+        JS_free(cx, buf);
+        return JS_FALSE;
+    }
+    *rval = STRING_TO_JSVAL(result);
+    return JS_TRUE;
+}
+
+static JSBool
+str_padStart(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    return str_padHelper(cx, obj, argc, argv, rval, JS_TRUE);
+}
+
+static JSBool
+str_padEnd(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    return str_padHelper(cx, obj, argc, argv, rval, JS_FALSE);
+}
+
 static JSFunctionSpec string_methods[] = {
 #if JS_HAS_TOSOURCE
     {"quote",               str_quote,              0,JSFUN_GENERIC_NATIVE|
@@ -2292,6 +2564,18 @@ static JSFunctionSpec string_methods[] = {
     {"localeCompare",       str_localeCompare,      1,JSFUN_GENERIC_NATIVE|
                                                       JSFUN_THISP_PRIMITIVE,0},
     {"trim",                str_trim,               0,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
+    {"startsWith",          str_startsWith,         1,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
+    {"endsWith",            str_endsWith,           1,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
+    {"includes",            str_includes,           1,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
+    {"repeat",              str_repeat,             1,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
+    {"padStart",            str_padStart,           1,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
+    {"padEnd",              str_padEnd,             1,JSFUN_GENERIC_NATIVE|
                                                       JSFUN_THISP_PRIMITIVE,0},
 
     /* Perl-ish methods (search is actually Python-esque). */

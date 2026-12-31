@@ -303,3 +303,7 @@ MSG_DEF(JSMSG_EMPTY_ARRAY_REDUCE,     220, 0, JSEXN_TYPEERR, "reduce of empty ar
 MSG_DEF(JSMSG_JSON_BAD_PARSE,          221, 0, JSEXN_SYNTAXERR, "JSON.parse: bad parse")
 MSG_DEF(JSMSG_JSON_CYCLIC_VALUE,       222, 0, JSEXN_TYPEERR, "cyclic object value")
 MSG_DEF(JSMSG_OBJECT_KEYS_NOT_OBJECT,  223, 0, JSEXN_TYPEERR, "Object.keys called on non-object")
+MSG_DEF(JSMSG_OBJECT_METHOD_NOT_OBJECT,224, 0, JSEXN_TYPEERR, "Object method called on non-object")
+MSG_DEF(JSMSG_OBJECT_BAD_DESCRIPTOR,   225, 0, JSEXN_TYPEERR, "Property description must be an object")
+MSG_DEF(JSMSG_OBJECT_BAD_PROTO,        226, 0, JSEXN_TYPEERR, "Object prototype may only be an Object or null")
+MSG_DEF(JSMSG_INVALID_DATE_TO_ISO,     227, 0, JSEXN_RANGEERR, "Invalid Date")

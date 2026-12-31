@@ -1809,6 +1809,165 @@ array_every(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 {
     return array_extra(cx, obj, argc, argv, rval, EVERY);
 }
+
+/* SameValueZero: like ===, but NaN equals NaN (used by Array.prototype.includes). */
+static JSBool
+array_sameValueZero(jsval a, jsval b)
+{
+    if (js_StrictlyEqual(a, b))
+        return JS_TRUE;
+    if (JSVAL_IS_DOUBLE(a) && JSVAL_IS_DOUBLE(b) &&
+        JSDOUBLE_IS_NaN(*JSVAL_TO_DOUBLE(a)) &&
+        JSDOUBLE_IS_NaN(*JSVAL_TO_DOUBLE(b)))
+        return JS_TRUE;
+    return JS_FALSE;
+}
+
+/* ES2016 Array.prototype.includes */
+static JSBool
+array_includes(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+               jsval *rval)
+{
+    jsuint length, i;
+    jsdouble start;
+    JSBool hole;
+    jsval val;
+
+    if (!js_GetLengthProperty(cx, obj, &length))
+        return JS_FALSE;
+
+    i = 0;
+    if (argc > 1) {
+        if (!js_ValueToNumber(cx, argv[1], &start))
+            return JS_FALSE;
+        start = js_DoubleToInteger(start);
+        if (start < 0) {
+            start += length;
+            i = (start < 0) ? 0 : (jsuint) start;
+        } else if (start < length) {
+            i = (jsuint) start;
+        } else {
+            i = length;
+        }
+    }
+
+    for (; i < length; i++) {
+        if (!GetArrayElement(cx, obj, i, &hole, &val))
+            return JS_FALSE;
+        if (hole)
+            val = JSVAL_VOID;
+        if (array_sameValueZero(val, argv[0])) {
+            *rval = JSVAL_TRUE;
+            return JS_TRUE;
+        }
+    }
+    *rval = JSVAL_FALSE;
+    return JS_TRUE;
+}
+
+/* ES6 Array.prototype.find / findIndex */
+static JSBool
+array_findHelper(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                 jsval *rval, JSBool wantIndex)
+{
+    jsuint length, i;
+    jsval val, cbargs[3], cbval;
+    JSBool hole, ok, cond;
+    JSTempValueRooter tvr;
+
+    if (!js_GetLengthProperty(cx, obj, &length))
+        return JS_FALSE;
+    if (argc == 0 || JS_TypeOfValue(cx, argv[0]) != JSTYPE_FUNCTION) {
+        jsval v;
+
+        v = argc > 0 ? argv[0] : JSVAL_VOID;
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NOT_FUNCTION, JS_ValueToString(cx, v));
+        return JS_FALSE;
+    }
+
+    for (i = 0; i < length; i++) {
+        if (!GetArrayElement(cx, obj, i, &hole, &val))
+            return JS_FALSE;
+        if (hole)
+            val = JSVAL_VOID;
+        JS_PUSH_SINGLE_TEMP_ROOT(cx, val, &tvr);
+        cbargs[0] = val;
+        cbargs[1] = INT_TO_JSVAL((jsint) i);
+        cbargs[2] = OBJECT_TO_JSVAL(obj);
+        ok = JS_CallFunctionValue(cx, obj, argv[0], 3, cbargs, &cbval);
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        if (!ok)
+            return JS_FALSE;
+        if (!js_ValueToBoolean(cx, cbval, &cond))
+            return JS_FALSE;
+        if (cond) {
+            *rval = wantIndex ? INT_TO_JSVAL((jsint) i) : val;
+            return JS_TRUE;
+        }
+    }
+    *rval = wantIndex ? INT_TO_JSVAL(-1) : JSVAL_VOID;
+    return JS_TRUE;
+}
+
+static JSBool
+array_find(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    return array_findHelper(cx, obj, argc, argv, rval, JS_FALSE);
+}
+
+static JSBool
+array_findIndex(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                jsval *rval)
+{
+    return array_findHelper(cx, obj, argc, argv, rval, JS_TRUE);
+}
+
+/* ES6 Array.prototype.fill(value, start, end) */
+static JSBool
+array_fill(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsuint length, i, from, to;
+    jsdouble start, end;
+    jsval val;
+
+    if (!js_GetLengthProperty(cx, obj, &length))
+        return JS_FALSE;
+
+    start = 0;
+    if (argc > 1) {
+        if (!js_ValueToNumber(cx, argv[1], &start))
+            return JS_FALSE;
+        start = js_DoubleToInteger(start);
+        if (start < 0) {
+            start += length;
+            if (start < 0)
+                start = 0;
+        }
+    }
+    end = length;
+    if (argc > 2) {
+        if (!js_ValueToNumber(cx, argv[2], &end))
+            return JS_FALSE;
+        end = js_DoubleToInteger(end);
+        if (end < 0)
+            end += length;
+        if (end > length)
+            end = length;
+    }
+    if (start > length)
+        start = length;
+
+    from = (jsuint) start;
+    to = (end < 0) ? 0 : (jsuint) end;
+    val = (argc > 0) ? argv[0] : JSVAL_VOID;
+    for (i = from; i < to; i++) {
+        if (!SetArrayElement(cx, obj, i, val))
+            return JS_FALSE;
+    }
+    *rval = OBJECT_TO_JSVAL(obj);
+    return JS_TRUE;
+}
 #endif
 
 static JSFunctionSpec array_methods[] = {
@@ -1842,6 +2001,10 @@ static JSFunctionSpec array_methods[] = {
     {"filter",              array_filter,           1,JSFUN_GENERIC_NATIVE,2},
     {"some",                array_some,             1,JSFUN_GENERIC_NATIVE,2},
     {"every",               array_every,            1,JSFUN_GENERIC_NATIVE,2},
+    {"includes",            array_includes,         1,JSFUN_GENERIC_NATIVE,0},
+    {"find",                array_find,             1,JSFUN_GENERIC_NATIVE,0},
+    {"findIndex",           array_findIndex,        1,JSFUN_GENERIC_NATIVE,0},
+    {"fill",                array_fill,             1,JSFUN_GENERIC_NATIVE,0},
 #endif
 
     {0,0,0,0,0}
@@ -1890,8 +2053,98 @@ array_isArray(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     return JS_TRUE;
 }
 
+/* ES6 Array.of */
+static JSBool
+array_of(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSObject *arr;
+    uintN i;
+
+    arr = JS_NewArrayObject(cx, 0, NULL);
+    if (!arr)
+        return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(arr);
+    for (i = 0; i < argc; i++) {
+        if (!SetArrayElement(cx, arr, i, argv[i]))
+            return JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
+/* ES6 Array.from(items[, mapfn]) -- array-likes and strings only. */
+static JSBool
+array_from(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSObject *arr, *srcobj;
+    JSString *str;
+    jsval val, cbval;
+    jsuint length, i;
+    JSBool haveCb, hole, ok;
+    JSTempValueRooter tvr;
+#if JS_HAS_ARRAY_EXTRAS
+    jsval cbargs[2];
+#endif
+
+    arr = JS_NewArrayObject(cx, 0, NULL);
+    if (!arr)
+        return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(arr);
+    if (argc == 0)
+        return JS_TRUE;
+
+    if (JSVAL_IS_STRING(argv[0])) {
+        str = JSVAL_TO_STRING(argv[0]);
+        length = JS_GetStringLength(str);
+        for (i = 0; i < length; i++) {
+            JSString *ch;
+            jschar c;
+
+            c = JS_GetStringChars(str)[i];
+            ch = js_NewStringCopyN(cx, &c, 1, 0);
+            if (!ch)
+                return JS_FALSE;
+            JS_PUSH_TEMP_ROOT_STRING(cx, ch, &tvr);
+            val = STRING_TO_JSVAL(ch);
+            ok = SetArrayElement(cx, arr, i, val);
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            if (!ok)
+                return JS_FALSE;
+        }
+        return JS_TRUE;
+    }
+
+    if (!JSVAL_IS_OBJECT(argv[0]) || argv[0] == JSVAL_NULL)
+        return JS_TRUE;
+    srcobj = JSVAL_TO_OBJECT(argv[0]);
+    if (!js_GetLengthProperty(cx, srcobj, &length))
+        return JS_FALSE;
+
+    haveCb = (argc > 1 && JS_TypeOfValue(cx, argv[1]) == JSTYPE_FUNCTION);
+    for (i = 0; i < length; i++) {
+        if (!GetArrayElement(cx, srcobj, i, &hole, &val))
+            return JS_FALSE;
+        if (hole)
+            val = JSVAL_VOID;
+        if (haveCb) {
+            JS_PUSH_SINGLE_TEMP_ROOT(cx, val, &tvr);
+            cbargs[0] = val;
+            cbargs[1] = INT_TO_JSVAL((jsint) i);
+            ok = JS_CallFunctionValue(cx, srcobj, argv[1], 2, cbargs, &cbval);
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            if (!ok)
+                return JS_FALSE;
+            val = cbval;
+        }
+        if (!SetArrayElement(cx, arr, i, val))
+            return JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
 static JSFunctionSpec array_static_methods[] = {
     {"isArray",             array_isArray,          1, 0, 0},
+    {"of",                  array_of,               0, 0, 0},
+    {"from",                array_from,             1, 0, 0},
     {0, 0, 0, 0, 0}
 };
 
