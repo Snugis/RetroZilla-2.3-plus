@@ -6208,6 +6208,33 @@ static const char kDOM4ShimSource[] =
   "def(tp2, 'replaceWith', replaceWith);\n"
   "def(Object.getPrototypeOf(doc), 'append', append);\n"
   "def(Object.getPrototypeOf(doc), 'prepend', prepend);\n"
+  "/* DOMImplementation.createHTMLDocument: jQuery 3.x calls it while probing\n"
+  "   its features (support.createHTMLDocument) and throws without it.  The\n"
+  "   facade delegates to the current document and keeps its own head/body. */\n"
+  "var impl = doc.implementation;\n"
+  "if (impl) {\n"
+  "  var ip = Object.getPrototypeOf(impl);\n"
+  "  if (ip && !ip.createHTMLDocument) {\n"
+  "    try {\n"
+  "      ip.createHTMLDocument = function (title) {\n"
+  "        var o = doc;\n"
+  "        var html = o.createElement('html');\n"
+  "        var head = o.createElement('head');\n"
+  "        var body = o.createElement('body');\n"
+  "        html.appendChild(head);\n"
+  "        html.appendChild(body);\n"
+  "        return { title: title === undefined ? '' : String(title),\n"
+  "          documentElement: html, head: head, body: body,\n"
+  "          createElement: function (t) { return o.createElement(t); },\n"
+  "          createTextNode: function (t) { return o.createTextNode(t); },\n"
+  "          createComment: function (t) { return o.createComment(t); },\n"
+  "          createDocumentFragment: function () { return o.createDocumentFragment(); },\n"
+  "          getElementById: function (id) { return null; },\n"
+  "          getElementsByTagName: function (t) { return html.getElementsByTagName(t); } };\n"
+  "      };\n"
+  "    } catch (e9) { }\n"
+  "  }\n"
+  "}\n"
   "return true;\n";
 
 void
@@ -7181,7 +7208,10 @@ JSBool JS_DLL_CALLBACK
 nsEventReceiverSH::AddEventListenerHelper(JSContext *cx, JSObject *obj,
                                           uintN argc, jsval *argv, jsval *rval)
 {
-  if (argc < 3 || argc > 4) {
+  /* RetroZilla: modern callers use addEventListener(type, listener), i.e. two
+     arguments with useCapture defaulting to false, and may pass an options
+     object (useCapture = !!options.capture) as the third argument. */
+  if (argc < 2 || argc > 4) {
     ThrowJSException(cx, NS_ERROR_XPC_NOT_ENOUGH_ARGS);
 
     return JS_FALSE;
@@ -7268,8 +7298,21 @@ nsEventReceiverSH::AddEventListenerHelper(JSContext *cx, JSObject *obj,
     }
   }
 
-  JSBool useCapture;
-  if (!JS_ValueToBoolean(cx, argv[2], &useCapture)) {
+  JSBool useCapture = JS_FALSE;
+  if (argc < 3) {
+    /* addEventListener(type, listener): useCapture defaults to false. */
+    useCapture = JS_FALSE;
+  } else if (!JSVAL_IS_PRIMITIVE(argv[2])) {
+    /* addEventListener(type, listener, {capture: true}) - options object. */
+    jsval cap;
+    if (::JS_GetProperty(cx, JSVAL_TO_OBJECT(argv[2]), "capture", &cap)) {
+      if (JSVAL_IS_BOOLEAN(cap)) {
+        useCapture = JSVAL_TO_BOOLEAN(cap);
+      }
+    } else {
+      ::JS_ClearPendingException(cx);
+    }
+  } else if (!JS_ValueToBoolean(cx, argv[2], &useCapture)) {
     return JS_FALSE;
   }
 

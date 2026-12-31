@@ -1769,6 +1769,8 @@ XPCWrappedNative::CallMethod(XPCCallContext& ccx,
     uint8 requiredArgs;
     uint8 paramCount;
     jsval src;
+    jsval* paddedArgv = nsnull;
+    uint8 givenArgc;
     nsresult invokeResult;
     nsID param_iid;
     uintN err;
@@ -1845,10 +1847,70 @@ XPCWrappedNative::CallMethod(XPCCallContext& ccx,
     requiredArgs = paramCount;
     if(paramCount && methodInfo->GetParam(paramCount-1).IsRetval())
         requiredArgs--;
+    /* RetroZilla: let the caller omit trailing scalar in-parameters.  Modern
+       web code relies on IDL defaults such as addEventListener(type, listener)
+       where useCapture defaults to false; this tree's XPT has no [optional]
+       flag to consult, so a missing trailing simple parameter (not an out
+       param, not a pointer, not dependent) is accepted and reaches the native
+       as 0/false.  Everything else still throws NS_ERROR_XPC_NOT_ENOUGH_ARGS. */
+    while(requiredArgs > ccx.GetArgc())
+    {
+        const nsXPTParamInfo& lastParam = methodInfo->GetParam(requiredArgs-1);
+        const nsXPTType& lastType = lastParam.GetType();
+        uint8 lastTag = lastType.TagPart();
+        JSBool isString = (lastTag == nsXPTType::T_DOMSTRING ||
+                           lastTag == nsXPTType::T_ASTRING ||
+                           lastTag == nsXPTType::T_UTF8STRING ||
+                           lastTag == nsXPTType::T_CSTRING);
+        if(lastParam.IsOut() || lastType.IsDependent() ||
+           (lastType.IsPointer() && !isString))
+            break;
+        requiredArgs--;
+    }
     if(ccx.GetArgc() < requiredArgs)
     {
         Throw(NS_ERROR_XPC_NOT_ENOUGH_ARGS, ccx);
         goto done;
+    }
+    givenArgc = (uint8)ccx.GetArgc();
+
+    /* Give omitted optional parameters the value 'undefined': the conversion
+       loops below read argv[i] for every parameter. */
+    if(givenArgc < paramCount)
+    {
+        paddedArgv = (jsval*)nsMemory::Alloc(sizeof(jsval) * paramCount);
+        if(!paddedArgv)
+        {
+            JS_ReportOutOfMemory(ccx);
+            goto done;
+        }
+        jsval emptyString = JSVAL_VOID;
+        for(i = 0; i < paramCount; i++)
+        {
+            if(i < givenArgc)
+            {
+                paddedArgv[i] = argv[i];
+                continue;
+            }
+            uint8 tag = methodInfo->GetParam(i).GetType().TagPart();
+            if(tag == nsXPTType::T_DOMSTRING || tag == nsXPTType::T_ASTRING ||
+               tag == nsXPTType::T_UTF8STRING || tag == nsXPTType::T_CSTRING)
+            {
+                /* Omitted strings default to "" (e.g. getComputedStyle(el)). */
+                if(JSVAL_IS_VOID(emptyString))
+                {
+                    JSString* empty = ::JS_InternString(ccx, "");
+                    if(empty)
+                        emptyString = STRING_TO_JSVAL(empty);
+                }
+                paddedArgv[i] = emptyString;
+            }
+            else
+            {
+                paddedArgv[i] = JSVAL_VOID;
+            }
+        }
+        argv = paddedArgv;
     }
 
     // setup variant array pointer
@@ -1902,6 +1964,10 @@ XPCWrappedNative::CallMethod(XPCCallContext& ccx,
 
         if(paramInfo.IsOut())
         {
+            /* RetroZilla: an omitted optional out parameter is left alone. */
+            if(i >= givenArgc && !paramInfo.IsRetval())
+                continue;
+
             dp->SetPtrIsData();
             dp->ptr = &dp->val;
 
@@ -2190,6 +2256,9 @@ XPCWrappedNative::CallMethod(XPCCallContext& ccx,
         const nsXPTParamInfo& paramInfo = methodInfo->GetParam(i);
         if(!paramInfo.IsOut() && !paramInfo.IsDipper())
             continue;
+        /* RetroZilla: nothing to copy back for an omitted optional parameter. */
+        if(i >= givenArgc && !paramInfo.IsRetval())
+            continue;
 
         const nsXPTType& type = paramInfo.GetType();
         nsXPTCVariant* dp = &dispatchParams[i];
@@ -2283,6 +2352,12 @@ XPCWrappedNative::CallMethod(XPCCallContext& ccx,
 
     retval = JS_TRUE;
 done:
+    if(paddedArgv)
+    {
+        nsMemory::Free(paddedArgv);
+        paddedArgv = nsnull;
+    }
+
     // iterate through the params (again!) and clean up
     // any alloc'd stuff and release wrappers of params
     if(dispatchParams)
