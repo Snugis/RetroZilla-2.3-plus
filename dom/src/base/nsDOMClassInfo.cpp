@@ -6237,36 +6237,293 @@ static const char kDOM4ShimSource[] =
   "}\n"
   "return true;\n";
 
-void
-nsWindowSH::InstallDOM4Shims(JSContext *cx, JSObject *global)
+/*
+ * Promise + fetch + queueMicrotask: modern scripts expect them, this engine
+ * (SpiderMonkey 1.7) has none of them.  Plain JS on top of setTimeout() and
+ * XMLHttpRequest, installed as globals of every window.  Only the parts that
+ * content actually uses are implemented: Promise (then/catch/finally,
+ * resolve/reject/all/race, thenable assimilation) and fetch (text/json,
+ * status/ok/headers, GET/POST bodies, plain objects or headers objects).
+ */
+static const char kPromiseShimSource[] =
+  "if (win.Promise && win.fetch) return true;\n"
+  "function asap(fn) { win.setTimeout(fn, 0); }\n"
+  "function isFun(f) { return typeof f == 'function'; }\n"
+  "function settle(p, st, v) {\n"
+  "  if (p._state) return;\n"
+  "  p._state = st;\n"
+  "  p._value = v;\n"
+  "  flushPromise(p);\n"
+  "}\n"
+  "function resolvePromise(p, v) {\n"
+  "  if (p._state) return;\n"
+  "  if (v === p) {\n"
+  "    settle(p, 2, new TypeError('Chaining cycle detected for promise'));\n"
+  "    return;\n"
+  "  }\n"
+  "  if (v !== null && (typeof v == 'object' || typeof v == 'function')) {\n"
+  "    var then;\n"
+  "    try { then = v.then; } catch (e) { settle(p, 2, e); return; }\n"
+  "    if (isFun(then)) {\n"
+  "      var called = false;\n"
+  "      try {\n"
+  "        then.call(v,\n"
+  "          function (x) { if (called) return; called = true;\n"
+  "                         resolvePromise(p, x); },\n"
+  "          function (r) { if (called) return; called = true;\n"
+  "                         settle(p, 2, r); });\n"
+  "      } catch (e2) {\n"
+  "        if (!called) { called = true; settle(p, 2, e2); }\n"
+  "      }\n"
+  "      return;\n"
+  "    }\n"
+  "  }\n"
+  "  settle(p, 1, v);\n"
+  "}\n"
+  "function runHandler(p, h) {\n"
+  "  var st = p._state, v = p._value;\n"
+  "  if (st == 1) {\n"
+  "    if (isFun(h.onFulfilled)) {\n"
+  "      try { resolvePromise(h.child, h.onFulfilled(v)); }\n"
+  "      catch (e) { settle(h.child, 2, e); }\n"
+  "    } else { resolvePromise(h.child, v); }\n"
+  "  } else {\n"
+  "    if (isFun(h.onRejected)) {\n"
+  "      try { resolvePromise(h.child, h.onRejected(v)); }\n"
+  "      catch (e2) { settle(h.child, 2, e2); }\n"
+  "    } else { settle(h.child, 2, v); }\n"
+  "  }\n"
+  "}\n"
+  "function flushPromise(p) {\n"
+  "  var q = p._q, i;\n"
+  "  p._q = [];\n"
+  "  for (i = 0; i < q.length; i++) {\n"
+  "    (function (h) { asap(function () { runHandler(p, h); }); })(q[i]);\n"
+  "  }\n"
+  "}\n"
+  "function Promise(executor) {\n"
+  "  if (!(this instanceof Promise))\n"
+  "    throw new TypeError('Promise constructor must be called with new');\n"
+  "  if (!isFun(executor))\n"
+  "    throw new TypeError('Promise resolver is not a function');\n"
+  "  var self = this;\n"
+  "  self._state = 0;\n"
+  "  self._value = undefined;\n"
+  "  self._q = [];\n"
+  "  try {\n"
+  "    executor(function (v) { resolvePromise(self, v); },\n"
+  "             function (r) { settle(self, 2, r); });\n"
+  "  } catch (e) {\n"
+  "    settle(self, 2, e);\n"
+  "  }\n"
+  "}\n"
+  "Promise.prototype.then = function (onFulfilled, onRejected) {\n"
+  "  var child = new Promise(function () { });\n"
+  "  var h = { child: child, onFulfilled: onFulfilled,\n"
+  "            onRejected: onRejected };\n"
+  "  if (this._state) {\n"
+  "    (function (p, hh) { asap(function () { runHandler(p, hh); }); })(this, h);\n"
+  "  } else {\n"
+  "    this._q.push(h);\n"
+  "  }\n"
+  "  return child;\n"
+  "};\n"
+  "Promise.prototype['catch'] = function (onRejected) {\n"
+  "  return this.then(null, onRejected);\n"
+  "};\n"
+  "Promise.prototype.finally = function (cb) {\n"
+  "  if (!isFun(cb)) return this.then(cb, cb);\n"
+  "  return this.then(function (v) { cb(); return v; },\n"
+  "                   function (r) { cb(); throw r; });\n"
+  "};\n"
+  "Promise.resolve = function (v) {\n"
+  "  if (v instanceof Promise) return v;\n"
+  "  var p = new Promise(function () { });\n"
+  "  resolvePromise(p, v);\n"
+  "  return p;\n"
+  "};\n"
+  "Promise.reject = function (r) {\n"
+  "  var p = new Promise(function () { });\n"
+  "  settle(p, 2, r);\n"
+  "  return p;\n"
+  "};\n"
+  "Promise.all = function (list) {\n"
+  "  return new Promise(function (resolve, reject) {\n"
+  "    if (!list || typeof list.length != 'number') {\n"
+  "      reject(new TypeError('Promise.all: argument is not iterable'));\n"
+  "      return;\n"
+  "    }\n"
+  "    var n = list.length;\n"
+  "    if (n === 0) { resolve([]); return; }\n"
+  "    var results = new Array(n), left = n, failed = false, i;\n"
+  "    for (i = 0; i < n; i++) {\n"
+  "      (function (idx) {\n"
+  "        Promise.resolve(list[idx]).then(function (v) {\n"
+  "          results[idx] = v;\n"
+  "          if (--left === 0) resolve(results);\n"
+  "        }, function (r) {\n"
+  "          if (!failed) { failed = true; reject(r); }\n"
+  "        });\n"
+  "      })(i);\n"
+  "    }\n"
+  "  });\n"
+  "};\n"
+  "Promise.race = function (list) {\n"
+  "  return new Promise(function (resolve, reject) {\n"
+  "    if (!list || typeof list.length != 'number') {\n"
+  "      reject(new TypeError('Promise.race: argument is not iterable'));\n"
+  "      return;\n"
+  "    }\n"
+  "    for (var i = 0; i < list.length; i++)\n"
+  "      Promise.resolve(list[i]).then(resolve, reject);\n"
+  "  });\n"
+  "};\n"
+  "function normHeaders(xhr) {\n"
+  "  var raw = '';\n"
+  "  try { raw = xhr.getAllResponseHeaders() || ''; } catch (e) { raw = ''; }\n"
+  "  var map = {}, lines = String(raw).split('\\n'), i;\n"
+  "  for (i = 0; i < lines.length; i++) {\n"
+  "    var line = lines[i];\n"
+  "    while (line.length &&\n"
+  "           line.charAt(line.length - 1) == '\\r')\n"
+  "      line = line.substring(0, line.length - 1);\n"
+  "    var idx = line.indexOf(':');\n"
+  "    if (idx > 0) {\n"
+  "      var name = line.substring(0, idx)\n"
+  "                     .replace(/^\\s+|\\s+$/g, '').toLowerCase();\n"
+  "      var value = line.substring(idx + 1).replace(/^\\s+|\\s+$/g, '');\n"
+  "      map[name] = map[name] === undefined ? value\n"
+  "                                          : map[name] + ', ' + value;\n"
+  "    }\n"
+  "  }\n"
+  "  return {\n"
+  "    get: function (n) {\n"
+  "      var v = map[String(n).toLowerCase()];\n"
+  "      return v === undefined ? null : v;\n"
+  "    },\n"
+  "    has: function (n) {\n"
+  "      return map[String(n).toLowerCase()] !== undefined;\n"
+  "    },\n"
+  "    forEach: function (cb, thisArg) {\n"
+  "      for (var k in map)\n"
+  "        if (Object.prototype.hasOwnProperty.call(map, k))\n"
+  "          cb.call(thisArg, map[k], k, this);\n"
+  "    }\n"
+  "  };\n"
+  "}\n"
+  "function fetch(input, init) {\n"
+  "  return new Promise(function (resolve, reject) {\n"
+  "    var url = String(input);\n"
+  "    var method = 'GET', body = null, i;\n"
+  "    var hdrs = (init && init.headers) ? init.headers : null;\n"
+  "    if (init && init.method) method = String(init.method).toUpperCase();\n"
+  "    if (init && init.body !== undefined && init.body !== null)\n"
+  "      body = String(init.body);\n"
+  "    var xhr;\n"
+  "    var pageFile = false;\n"
+  "    try {\n"
+  "      pageFile = String(win.location.href).substring(0, 5)\n"
+  "                     .toLowerCase() == 'file:';\n"
+  "    } catch (e00) { pageFile = false; }\n"
+  "    try { xhr = new win.XMLHttpRequest(); } catch (e) { reject(e); return; }\n"
+  "    try { xhr.open(method, url, true); } catch (e2) { reject(e2); return; }\n"
+  "    var setH = function (n, v) {\n"
+  "      try { xhr.setRequestHeader(String(n), String(v)); } catch (e3) { }\n"
+  "    };\n"
+  "    if (hdrs) {\n"
+  "      if (isFun(hdrs.forEach) && isFun(hdrs.get)) {\n"
+  "        hdrs.forEach(function (value, name) { setH(name, value); });\n"
+  "      } else if (typeof hdrs.length == 'number') {\n"
+  "        for (i = 0; i < hdrs.length; i++) setH(hdrs[i][0], hdrs[i][1]);\n"
+  "      } else {\n"
+  "        for (var k in hdrs)\n"
+  "          if (Object.prototype.hasOwnProperty.call(hdrs, k))\n"
+  "            setH(k, hdrs[k]);\n"
+  "      }\n"
+  "    }\n"
+  "    xhr.onreadystatechange = function () {\n"
+  "      if (xhr.readyState !== 4) return;\n"
+  "      var st = 0;\n"
+  "      try { st = xhr.status; } catch (e4) { st = 0; }\n"
+  "      var isFile = url.substring(0, 5).toLowerCase() == 'file:' ||\n"
+  "        (pageFile && url.indexOf('://') < 0 &&\n"
+  "         url.substring(0, 5).toLowerCase() != 'data:');\n"
+  "      if (st === 0 && !isFile) {\n"
+  "        reject(new TypeError('NetworkError: failed to fetch ' + url));\n"
+  "        return;\n"
+  "      }\n"
+  "      var text = '';\n"
+  "      try { text = xhr.responseText; } catch (e5) { text = ''; }\n"
+  "      var statusText = '';\n"
+  "      try { statusText = xhr.statusText || ''; } catch (e6) { }\n"
+  "      var resp = {\n"
+  "        ok: (st >= 200 && st < 300) || (st === 0 && isFile),\n"
+  "        status: st,\n"
+  "        statusText: statusText,\n"
+  "        url: url,\n"
+  "        headers: normHeaders(xhr),\n"
+  "        type: 'basic',\n"
+  "        redirected: false,\n"
+  "        text: function () { return Promise.resolve(String(text)); },\n"
+  "        json: function () {\n"
+  "          return resp.text().then(function (t) { return JSON.parse(t); });\n"
+  "        }\n"
+  "      };\n"
+  "      resolve(resp);\n"
+  "    };\n"
+  "    try { xhr.send(body); } catch (e7) { reject(e7); }\n"
+  "  });\n"
+  "}\n"
+  "if (!win.Promise) { try { win.Promise = Promise; } catch (e8) { } }\n"
+  "if (!win.fetch) { try { win.fetch = fetch; } catch (e9) { } }\n"
+  "if (!win.queueMicrotask) {\n"
+  "  try {\n"
+  "    win.queueMicrotask = function (fn) {\n"
+  "      asap(function () { fn(); });\n"
+  "    };\n"
+  "  } catch (e10) { }\n"
+  "}\n"
+  "return true;\n";
+
+/* Run one of the shim sources (compiled as function(win) { ... }) in the scope
+   of |global| and drop the temporary function afterwards. */
+static void
+RunShimSource(JSContext *cx, JSObject *global, const char *aName,
+              const char *aSource, PRUint32 aSourceLen, const char *aFile)
 {
   static const char *kArgs[] = { "win" };
   JSFunction *fun;
   jsval arg, rval;
 
-  if (!cx || !global) {
-    return;
-  }
-
-  fun = ::JS_CompileFunction(cx, global, "rzInstallDOM4", 1, kArgs,
-                             kDOM4ShimSource, sizeof(kDOM4ShimSource) - 1,
-                             "dom4-shims", 1);
+  fun = ::JS_CompileFunction(cx, global, aName, 1, kArgs, aSource, aSourceLen,
+                             aFile, 1);
   if (!fun) {
     ::JS_ClearPendingException(cx);
     return;
   }
 
   arg = OBJECT_TO_JSVAL(global);
-  if (!::JS_CallFunctionValue(cx, global,
-                              OBJECT_TO_JSVAL(::JS_GetFunctionObject(fun)),
-                              1, &arg, &rval)) {
-    ::JS_ClearPendingException(cx);
-  }
+  ::JS_CallFunctionValue(cx, global,
+                         OBJECT_TO_JSVAL(::JS_GetFunctionObject(fun)),
+                         1, &arg, &rval);
 
   /* JS_CompileFunction() leaves the function reachable as a property of the
      scope object; drop it again so content does not see an extra global. */
-  ::JS_DeleteProperty(cx, global, "rzInstallDOM4");
+  ::JS_DeleteProperty(cx, global, aName);
   ::JS_ClearPendingException(cx);
+}
+
+void
+nsWindowSH::InstallDOM4Shims(JSContext *cx, JSObject *global)
+{
+  if (!cx || !global) {
+    return;
+  }
+
+  RunShimSource(cx, global, "rzInstallDOM4", kDOM4ShimSource,
+                sizeof(kDOM4ShimSource) - 1, "dom4-shims");
+  RunShimSource(cx, global, "rzInstallPromise", kPromiseShimSource,
+                sizeof(kPromiseShimSource) - 1, "promise-shims");
 }
 
 NS_IMETHODIMP
