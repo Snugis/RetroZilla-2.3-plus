@@ -1425,6 +1425,14 @@ nsGlobalWindow::SetNewDocument(nsIDOMDocument* aDocument,
   // Clear our mutation bitfield.
   mMutationBits = 0;
 
+  // Give the new document's DOM prototypes the DOM4/HTML5 convenience methods
+  // (NodeList.forEach, append/prepend/before/after/replaceWith); see
+  // nsWindowSH::InstallDOM4Shims.  Idempotent, so every document load is fine.
+  nsGlobalWindow *innerWin = GetCurrentInnerWindowInternal();
+  if (innerWin && innerWin->mJSObject) {
+    nsWindowSH::InstallDOM4Shims(cx, innerWin->mJSObject);
+  }
+
   return NS_OK;
 }
 

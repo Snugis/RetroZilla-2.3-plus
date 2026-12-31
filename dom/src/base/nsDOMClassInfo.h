@@ -538,6 +538,13 @@ public:
                                                        JSObject *obj, jsval id,
                                                        jsval *vp);
   static void InvalidateGlobalScopePolluter(JSContext *cx, JSObject *obj);
+  /**
+   * DOM4/HTML5 conveniences on the DOM prototypes of a window: NodeList
+   * forEach() and append()/prepend()/before()/after()/replaceWith().
+   * Idempotent, and a no-op when the window has no document yet.
+   */
+  static void InstallDOM4Shims(JSContext *cx, JSObject *global);
+
   static nsresult InstallGlobalScopePolluter(JSContext *cx, JSObject *obj,
                                              nsIHTMLDocument *doc);
 

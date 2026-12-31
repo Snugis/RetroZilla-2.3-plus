@@ -6116,6 +6116,132 @@ done:
   return ok;
 }
 
+/*
+ * DOM4/HTML5 scripting conveniences that content expects but that this engine
+ * never had: NodeList.forEach(callback, thisArg) and the ParentNode/ChildNode
+ * methods append()/prepend()/before()/after()/replaceWith().
+ *
+ * They cannot be XPIDL methods here: forEach() takes a JS function and
+ * nsIVariant has no GetAsJSVal() in this tree (XPCVariant::GetJSVal() is
+ * private to xpconnect), and the variadic methods would need an array of
+ * variants, which XPConnect cannot pass through from JS arguments.  So they
+ * are plain JS, defined on the DOM prototypes of each window:
+ *   - the NodeList prototypes (getElementsByTagName gives an nsContentList,
+ *     querySelectorAll a plain nsIDOMNodeList - two different classes)
+ *   - the prototype shared by all element classes (in Gecko 1.8 every element
+ *     class has its own prototype whose parent is shared)
+ *   - the text node and document prototypes
+ * The function is idempotent: it returns early when the prototype already has
+ * forEach(), so running it on every document load is harmless.
+ */
+static const char kDOM4ShimSource[] =
+  "var doc;\n"
+  "try { doc = win.document; } catch (e) { doc = null; }\n"
+  "if (!doc) return false;\n"
+  "var lists = doc.getElementsByTagName('*');\n"
+  "if (!lists) return false;\n"
+  "var lp = Object.getPrototypeOf(lists);\n"
+  "if (!lp) return false;\n"
+  "if (lp.forEach) return true;\n"
+  "function up2(o) { var p = Object.getPrototypeOf(o);\n"
+  "  return p ? Object.getPrototypeOf(p) : null; }\n"
+  "function def(proto, name, fn) {\n"
+  "  if (!proto || proto === Object.prototype || proto === Function.prototype) return;\n"
+  "  if (proto[name]) return;\n"
+  "  try { proto[name] = fn; } catch (e) { } }\n"
+  "function toNodes(od, args) {\n"
+  "  var out = [], i, j, a;\n"
+  "  for (i = 0; i < args.length; i++) {\n"
+  "    a = args[i];\n"
+  "    if (a === null || a === undefined) continue;\n"
+  "    if (a.nodeType) out.push(a);\n"
+  "    else if (typeof a == 'string' || typeof a == 'number')\n"
+  "      out.push(od.createTextNode(String(a)));\n"
+  "    else if (typeof a.length == 'number') {\n"
+  "      for (j = 0; j < a.length; j++) out.push(a.item ? a.item(j) : a[j]);\n"
+  "    } else out.push(a);\n"
+  "  }\n"
+  "  return out;\n"
+  "}\n"
+  "function ownerOf(n) { return n.ownerDocument || n; }\n"
+  "function forEach(cb, thisArg) {\n"
+  "  if (typeof cb != 'function') throw new TypeError('not a function');\n"
+  "  for (var i = 0; i < this.length; i++) cb.call(thisArg, this.item(i), i, this);\n"
+  "}\n"
+  "function append() { var n = toNodes(ownerOf(this), arguments), i;\n"
+  "  for (i = 0; i < n.length; i++) this.appendChild(n[i]); }\n"
+  "function prepend() { var n = toNodes(ownerOf(this), arguments), i;\n"
+  "  var ref = this.firstChild;\n"
+  "  for (i = 0; i < n.length; i++) this.insertBefore(n[i], ref); }\n"
+  "function before() { var p = this.parentNode; if (!p) return;\n"
+  "  var n = toNodes(ownerOf(this), arguments), i;\n"
+  "  for (i = 0; i < n.length; i++) p.insertBefore(n[i], this); }\n"
+  "function after() { var p = this.parentNode; if (!p) return;\n"
+  "  var n = toNodes(ownerOf(this), arguments), i, ref = this.nextSibling;\n"
+  "  for (i = 0; i < n.length; i++) p.insertBefore(n[i], ref); }\n"
+  "function replaceWith() { var p = this.parentNode; if (!p) return;\n"
+  "  var n = toNodes(ownerOf(this), arguments), i;\n"
+  "  for (i = 0; i < n.length; i++) p.insertBefore(n[i], this);\n"
+  "  p.removeChild(this); }\n"
+  "def(lp, 'forEach', forEach);\n"
+  "def(up2(lists), 'forEach', forEach);\n"
+  "if (doc.querySelectorAll) {\n"
+  "  var ql = doc.querySelectorAll('*');\n"
+  "  if (ql) { def(Object.getPrototypeOf(ql), 'forEach', forEach);\n"
+  "            def(up2(ql), 'forEach', forEach); }\n"
+  "}\n"
+  "var el = doc.createElement('div');\n"
+  "def(up2(el), 'append', append); def(up2(el), 'prepend', prepend);\n"
+  "def(up2(el), 'before', before); def(up2(el), 'after', after);\n"
+  "def(up2(el), 'replaceWith', replaceWith);\n"
+  "if (doc.documentElement) {\n"
+  "  var dp = Object.getPrototypeOf(doc.documentElement);\n"
+  "  def(dp, 'append', append); def(dp, 'prepend', prepend);\n"
+  "  def(dp, 'before', before); def(dp, 'after', after);\n"
+  "  def(dp, 'replaceWith', replaceWith);\n"
+  "}\n"
+  "var txt = doc.createTextNode('x');\n"
+  "var tp = Object.getPrototypeOf(txt), tp2 = up2(txt);\n"
+  "def(tp, 'before', before); def(tp, 'after', after);\n"
+  "def(tp, 'replaceWith', replaceWith);\n"
+  "def(tp2, 'before', before); def(tp2, 'after', after);\n"
+  "def(tp2, 'replaceWith', replaceWith);\n"
+  "def(Object.getPrototypeOf(doc), 'append', append);\n"
+  "def(Object.getPrototypeOf(doc), 'prepend', prepend);\n"
+  "return true;\n";
+
+void
+nsWindowSH::InstallDOM4Shims(JSContext *cx, JSObject *global)
+{
+  static const char *kArgs[] = { "win" };
+  JSFunction *fun;
+  jsval arg, rval;
+
+  if (!cx || !global) {
+    return;
+  }
+
+  fun = ::JS_CompileFunction(cx, global, "rzInstallDOM4", 1, kArgs,
+                             kDOM4ShimSource, sizeof(kDOM4ShimSource) - 1,
+                             "dom4-shims", 1);
+  if (!fun) {
+    ::JS_ClearPendingException(cx);
+    return;
+  }
+
+  arg = OBJECT_TO_JSVAL(global);
+  if (!::JS_CallFunctionValue(cx, global,
+                              OBJECT_TO_JSVAL(::JS_GetFunctionObject(fun)),
+                              1, &arg, &rval)) {
+    ::JS_ClearPendingException(cx);
+  }
+
+  /* JS_CompileFunction() leaves the function reachable as a property of the
+     scope object; drop it again so content does not see an extra global. */
+  ::JS_DeleteProperty(cx, global, "rzInstallDOM4");
+  ::JS_ClearPendingException(cx);
+}
+
 NS_IMETHODIMP
 nsWindowSH::NewResolve(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
                        JSObject *obj, jsval id, PRUint32 flags,
