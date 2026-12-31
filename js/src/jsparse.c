@@ -2471,6 +2471,29 @@ LetBlock(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc, JSBool statement)
     return pn;
 }
 
+/*
+ * True if the token just read is the identifier `let`.  Scripts running with
+ * the default JS version see `let` as a plain name, so the parser has to
+ * decide contextually whether it starts a declaration.
+ */
+static JSBool
+TokenIsLet(JSContext *cx, JSTokenStream *ts)
+{
+    JSAtom *atom;
+    JSString *str;
+    const jschar *chars;
+
+    atom = CURRENT_TOKEN(ts).t_atom;
+    if (!atom)
+        return JS_FALSE;
+    str = ATOM_TO_STRING(atom);
+    if (JSSTRING_LENGTH(str) != 3)
+        return JS_FALSE;
+    chars = JSSTRING_CHARS(str);
+    return chars[0] == (jschar) 'l' && chars[1] == (jschar) 'e' &&
+           chars[2] == (jschar) 't';
+}
+
 #endif /* JS_HAS_BLOCK_SCOPE */
 
 static JSParseNode *
@@ -2492,6 +2515,29 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         tt = CheckGetterOrSetter(cx, ts, TOK_FUNCTION);
         if (tt == TOK_ERROR)
             return NULL;
+    }
+#endif
+
+#if JS_HAS_BLOCK_SCOPE
+    /*
+     * Contextual `let` for scripts that run with the default version: the
+     * lexer only knows `let` as a keyword from JS 1.7 on, so treat
+     * "let <name>", "let [" and "let {" as a declaration here.  Any other
+     * use of `let` ("var let = 1", "obj.let", "{let: 1}") stays an
+     * identifier; property name positions are already covered by
+     * TSF_KEYWORD_IS_NAME.
+     */
+    if (tt == TOK_NAME && JSVERSION_NUMBER(cx) < JSVERSION_1_7 &&
+        TokenIsLet(cx, ts)) {
+        JSTokenType tt2;
+
+        ts->flags |= TSF_OPERAND;
+        tt2 = js_PeekToken(cx, ts);
+        ts->flags &= ~TSF_OPERAND;
+        if (tt2 == TOK_NAME || tt2 == TOK_LB || tt2 == TOK_LC) {
+            tt = TOK_LET;
+            CURRENT_TOKEN(ts).type = TOK_LET;
+        }
     }
 #endif
 
@@ -2746,6 +2792,7 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 #if JS_HAS_BLOCK_SCOPE
         JSParseNode *pnlet;
         JSStmtInfo blockInfo;
+        JSTokenType tt2;
 
         pnlet = NULL;
 #endif
@@ -2789,6 +2836,30 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
              * clause of an ordinary for loop.
              */
             tc->flags |= TCF_IN_FOR_INIT;
+#if JS_HAS_BLOCK_SCOPE
+            /*
+             * Contextual `let` in a for-head for default-version scripts,
+             * e.g. "for (let i = 0; ...)".  If the lookahead is not a
+             * declaration, put `let` back so it parses as a plain name.
+             */
+            if (tt == TOK_NAME && JSVERSION_NUMBER(cx) < JSVERSION_1_7) {
+                ts->flags |= TSF_OPERAND;
+                (void) js_GetToken(cx, ts);   /* consume the name token */
+                if (TokenIsLet(cx, ts)) {
+                    tt2 = js_PeekToken(cx, ts);   /* look at the next token */
+                    if (tt2 == TOK_NAME || tt2 == TOK_LB || tt2 == TOK_LC) {
+                        CURRENT_TOKEN(ts).type = TOK_LET;
+                        js_UngetToken(ts);    /* put `let` back, now TOK_LET */
+                        tt = TOK_LET;
+                    } else {
+                        js_UngetToken(ts);    /* put `let` back */
+                    }
+                } else {
+                    js_UngetToken(ts);        /* put the name back */
+                }
+                ts->flags &= ~TSF_OPERAND;
+            }
+#endif
             if (tt == TOK_VAR) {
                 (void) js_GetToken(cx, ts);
                 pn1 = Variables(cx, ts, tc);
@@ -3063,7 +3134,6 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                 if (!pn2)
                     return NULL;
                 pnblock->pn_expr = pn2;
-                MUST_MATCH_TOKEN(TOK_LP, JSMSG_PAREN_BEFORE_CATCH);
 
                 /*
                  * Contrary to ECMA Ed. 3, the catch variable is lexically
@@ -3077,6 +3147,29 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                 data.binder = BindLet;
                 data.u.let.index = 0;
                 data.u.let.overflow = JSMSG_TOO_MANY_CATCH_VARS;
+
+                if (js_PeekToken(cx, ts) == TOK_LC) {
+                    /*
+                     * ES2019 "catch {" with no binding: bind a name that the
+                     * script cannot spell, so the block scope and the
+                     * exception value still work as usual.
+                     */
+                    label = js_Atomize(cx, "__catch__", 9, 0);
+                    if (!label)
+                        return NULL;
+                    if (!data.binder(cx, &data, label, tc))
+                        return NULL;
+                    pn3 = NewParseNode(cx, ts, PN_NAME, tc);
+                    if (!pn3)
+                        return NULL;
+                    pn3->pn_atom = label;
+                    pn3->pn_expr = NULL;
+                    pn3->pn_slot = 0;
+                    pn3->pn_attrs = 0;
+                    pn2->pn_kid1 = pn3;
+                    pn2->pn_kid2 = NULL;
+                } else {
+                MUST_MATCH_TOKEN(TOK_LP, JSMSG_PAREN_BEFORE_CATCH);
 
                 tt = js_GetToken(cx, ts);
                 switch (tt) {
@@ -3125,6 +3218,7 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                 }
 #endif
                 MUST_MATCH_TOKEN(TOK_RP, JSMSG_PAREN_AFTER_CATCH);
+                }
 
                 MUST_MATCH_TOKEN(TOK_LC, JSMSG_CURLY_BEFORE_CATCH);
                 pn2->pn_kid3 = Statements(cx, ts, tc);
