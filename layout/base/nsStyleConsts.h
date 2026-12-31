@@ -346,6 +346,10 @@
 #define NS_STYLE_DISPLAY_DECK                   26
 #define NS_STYLE_DISPLAY_POPUP                  27
 #define NS_STYLE_DISPLAY_GROUPBOX               28
+// CSS flexbox containers: laid out by the box frame, like -moz-box, but
+// block-level (or inline-level) instead of replaced.
+#define NS_STYLE_DISPLAY_FLEX                   29
+#define NS_STYLE_DISPLAY_INLINE_FLEX            30
 
 // See nsStyleDisplay
 #define NS_STYLE_FLOAT_NONE                     0

@@ -1188,9 +1188,10 @@ nsIBox::AddCSSOrdinal(nsBoxLayoutState& aState, nsIBox* aBox, PRUint32& aOrdinal
     else {
       // No attribute value.  Check CSS.
       const nsStyleXUL* boxInfo = aBox->GetStyleXUL();
-      if (boxInfo->mBoxOrdinal > 1) {
-        // The ordinal group was defined in CSS.
-        aOrdinal = (nscoord)boxInfo->mBoxOrdinal;
+      if (boxInfo->mBoxOrdinal != 1) {
+        // The ordinal group was defined in CSS.  1 is the default group;
+        // "order: -1" is stored as group 0 so that it sorts before it.
+        aOrdinal = boxInfo->mBoxOrdinal;
         ordinalSet = PR_TRUE;
       }
     }

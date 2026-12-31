@@ -822,6 +822,7 @@ struct nsStyleDisplay : public nsStyleStruct {
   
   PRBool IsBlockLevel() const {return (NS_STYLE_DISPLAY_BLOCK == mDisplay) ||
                                       (NS_STYLE_DISPLAY_LIST_ITEM == mDisplay) ||
+                                      (NS_STYLE_DISPLAY_FLEX == mDisplay) ||
                                       (NS_STYLE_DISPLAY_TABLE == mDisplay);}
 
   PRBool IsFloating() const {

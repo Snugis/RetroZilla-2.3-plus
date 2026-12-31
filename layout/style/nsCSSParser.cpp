@@ -295,6 +295,11 @@ protected:
   // Property specific parsing routines
   PRBool ParseAzimuth(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseBackground(nsresult& aErrorCode);
+  // CSS flexbox properties that need more than an alias to a XUL box
+  // property (align-items, justify-content, flex-grow and flex-direction are
+  // aliases, see nsCSSProps.cpp)
+  PRBool ParseFlex(nsresult& aErrorCode);
+  PRBool ParseOrder(nsresult& aErrorCode);
   PRBool ParseBackgroundPosition(nsresult& aErrorCode);
   PRBool ParseBorderColor(nsresult& aErrorCode);
   PRBool ParseBorderColors(nsresult& aErrorCode,
@@ -3512,6 +3517,21 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
 
   // Map property name to it's ID and then parse the property
   nsCSSProperty propID = nsCSSProps::LookupProperty(propertyName);
+  // The CSS flexbox shorthands "flex" and "order" are not plain aliases of a
+  // XUL box property: they parse their own value (see ParseFlex/ParseOrder).
+  PRInt32 flexHook = 0;  // 1 = flex, 2 = order
+  if (eCSSProperty_UNKNOWN == propID) {
+    if (propertyName.Equals(NS_LITERAL_STRING("flex"),
+                            nsCaseInsensitiveStringComparator())) {
+      propID = eCSSProperty_box_flex;
+      flexHook = 1;
+    }
+    else if (propertyName.Equals(NS_LITERAL_STRING("order"),
+                                 nsCaseInsensitiveStringComparator())) {
+      propID = eCSSProperty_box_ordinal_group;
+      flexHook = 2;
+    }
+  }
   if (eCSSProperty_UNKNOWN == propID) { // unknown property
     const PRUnichar *params[] = {
       propertyName.get()
@@ -3521,7 +3541,17 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     OUTPUT_ERROR();
     return PR_FALSE;
   }
-  if (! ParseProperty(aErrorCode, propID)) {
+  PRBool parsed;
+  if (1 == flexHook) {
+    parsed = ParseFlex(aErrorCode);
+  }
+  else if (2 == flexHook) {
+    parsed = ParseOrder(aErrorCode);
+  }
+  else {
+    parsed = ParseProperty(aErrorCode, propID);
+  }
+  if (!parsed) {
     // XXX Much better to put stuff in the value parsers instead...
     const PRUnichar *params[] = {
       propertyName.get()
@@ -6054,6 +6084,109 @@ PRBool CSSParserImpl::ParseOutline(nsresult& aErrorCode)
   for (index = 0; index < numProps; index++) {
     AppendValue(kOutlineIDs[index], values[index]);
   }
+  return PR_TRUE;
+}
+
+/*
+ * The CSS flexbox properties are mapped onto the XUL box properties that the
+ * box frame implements: a flex container is a -moz-box (see kDisplayKTable),
+ * flex-direction sets the box orient and direction, flex / flex-grow set the
+ * box flex factor, align-items and justify-content map to -moz-box-align and
+ * -moz-box-pack, and order is folded into -moz-box-ordinal-group (see
+ * nsIBox::AddCSSOrdinal).
+ */
+PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
+{
+  // flex: none | auto | initial | <grow> [<shrink>] [<basis>] | <basis>
+  if (!GetToken(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+
+  float grow;
+  if (eCSSToken_Ident == mToken.mType) {
+    nsCSSKeyword keyword = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+    if (eCSSKeyword_none == keyword) {
+      grow = 0.0f;
+    }
+    else if (eCSSKeyword_auto == keyword) {
+      grow = 1.0f;
+    }
+    else {
+      UngetToken();
+      return PR_FALSE;
+    }
+  }
+  else if (eCSSToken_Number == mToken.mType) {
+    if (mToken.mNumber < 0.0f) {
+      UngetToken();
+      return PR_FALSE;
+    }
+    grow = mToken.mNumber;
+  }
+  else if (eCSSToken_Dimension == mToken.mType ||
+           eCSSToken_Percentage == mToken.mType) {
+    // a flex-basis on its own, e.g. "flex: 100px"
+    grow = 1.0f;
+  }
+  else {
+    UngetToken();
+    return PR_FALSE;
+  }
+
+  // The rest of the value is flex-shrink and flex-basis, which the box layout
+  // does not have; parse and ignore them.
+  for (;;) {
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      break;
+    }
+    if (eCSSToken_Number == mToken.mType) {
+      if (mToken.mNumber < 0.0f) {
+        UngetToken();
+        return PR_FALSE;
+      }
+      continue;
+    }
+    if (eCSSToken_Dimension == mToken.mType ||
+        eCSSToken_Percentage == mToken.mType) {
+      continue;
+    }
+    if (eCSSToken_Ident == mToken.mType) {
+      nsCSSKeyword keyword = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+      if (eCSSKeyword_auto == keyword || eCSSKeyword_content == keyword) {
+        continue;
+      }
+    }
+    UngetToken();
+    break;
+  }
+
+  if (!ExpectEndProperty(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+
+  AppendValue(eCSSProperty_box_flex, nsCSSValue(grow, eCSSUnit_Number));
+  return PR_TRUE;
+}
+
+PRBool CSSParserImpl::ParseOrder(nsresult& aErrorCode)
+{
+  nsCSSValue value;
+  if (!ParseVariant(aErrorCode, value, VARIANT_INTEGER, nsnull) ||
+      eCSSUnit_Integer != value.GetUnit() ||
+      !ExpectEndProperty(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+
+  // -moz-box-ordinal-group is 1-based and 1 is the default, so "order: n"
+  // becomes group n + 1; "order: -1" (and anything below) becomes group 0,
+  // which sorts before the default group (see nsIBox::AddCSSOrdinal).
+  PRInt32 order = value.GetIntValue();
+  if (order < -1) {
+    order = -1;
+  }
+  nsCSSValue group;
+  group.SetIntValue(order + 1, eCSSUnit_Integer);
+  AppendValue(eCSSProperty_box_ordinal_group, group);
   return PR_TRUE;
 }
 

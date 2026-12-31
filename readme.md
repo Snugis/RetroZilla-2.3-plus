@@ -6,7 +6,7 @@ ES5/ES6, DOM4/HTML5 and CSS3 web-platform APIs.
 **Download:** `RetroZilla-2.3-plus-win32.zip` (unpack, then run `retrozilla.exe`; no installer,
 the profile is created in `%APPDATA%\RetroZilla` on first start).
 
-SHA-256 of the zip: `6345FC5EB439090914494EA3334CDB9B07EE6AD24253098420CF82EC6FC1DC88`
+SHA-256 of the zip: `9BE91DBBB8372A1490FA6895760446B05C5F869A14E5575049A14D3FFA0EFA0E`
 
 ## What is in this build
 
@@ -74,6 +74,11 @@ SHA-256 of the zip: `6345FC5EB439090914494EA3334CDB9B07EE6AD24253098420CF82EC6FC
   Lengths in `px`, `em`, `ex`, `in`, `cm`, `mm`, `pt`, `pc`. They work in `@media` rules,
   `@import` and in the `media` attribute of `<style>` / `<link>`, and are re-evaluated when the
   viewport changes (window resize or an iframe being resized from script)
+* flexbox containers: `display: flex` / `inline-flex`, `flex-direction: row | column`,
+  `flex` / `flex-grow`, `align-items`, `justify-content`, `order` (mapped onto
+  `-moz-box-ordinal-group`, so `order: -1` sorts before the default group and three-column sites
+  like old-games.ru lay out side by side). `flex-shrink`, `flex-basis`, `flex-wrap`,
+  `align-self` and the `*-reverse` directions are not supported
 
 ## Test results
 
@@ -83,5 +88,5 @@ SHA-256 of the zip: `6345FC5EB439090914494EA3334CDB9B07EE6AD24253098420CF82EC6FC
   XML well-formedness and HTML5 tree construction.
 * CSS3 Selectors Test (tools.css3.info/selectors-test): **41/41 selectors, 574/574 checks**
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
-  window-shims-test 21, rem-test 12, selectors-api, dom-api, border-radius): all passing
+  flexbox 20, window-shims-test 21, rem-test 12, selectors-api, dom-api, border-radius): all passing
 

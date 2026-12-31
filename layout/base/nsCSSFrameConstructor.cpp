@@ -566,6 +566,7 @@ IsInlineFrame(nsIFrame* aFrame)
     case NS_STYLE_DISPLAY_INLINE_BLOCK:
     case NS_STYLE_DISPLAY_INLINE_TABLE:
     case NS_STYLE_DISPLAY_INLINE_BOX:
+    case NS_STYLE_DISPLAY_INLINE_FLEX:
     case NS_STYLE_DISPLAY_INLINE_GRID:
     case NS_STYLE_DISPLAY_INLINE_STACK:
     case NS_STYLE_DISPLAY_DECK:
@@ -5922,6 +5923,8 @@ PRBool IsXULDisplayType(const nsStyleDisplay* aDisplay)
           aDisplay->mDisplay == NS_STYLE_DISPLAY_INLINE_GRID || 
           aDisplay->mDisplay == NS_STYLE_DISPLAY_INLINE_STACK ||
           aDisplay->mDisplay == NS_STYLE_DISPLAY_BOX ||
+          aDisplay->mDisplay == NS_STYLE_DISPLAY_FLEX ||
+          aDisplay->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX ||
           aDisplay->mDisplay == NS_STYLE_DISPLAY_GRID ||
           aDisplay->mDisplay == NS_STYLE_DISPLAY_STACK ||
           aDisplay->mDisplay == NS_STYLE_DISPLAY_GRID_GROUP ||
@@ -6159,8 +6162,14 @@ nsCSSFrameConstructor::ConstructXULFrame(nsFrameConstructorState& aState,
     // First is BOX
     if (!newFrame && isXULDisplay) {
       if (display->mDisplay == NS_STYLE_DISPLAY_INLINE_BOX ||
-               display->mDisplay == NS_STYLE_DISPLAY_BOX) {
-        isReplaced = PR_TRUE;
+          display->mDisplay == NS_STYLE_DISPLAY_BOX ||
+          display->mDisplay == NS_STYLE_DISPLAY_FLEX ||
+          display->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX) {
+        // -moz-box (and -moz-inline-box) is a replaced element in this Gecko;
+        // the CSS flexbox containers are block-level (or inline-level) boxes
+        // with the same layout, so they must not be replaced.
+        isReplaced = (display->mDisplay == NS_STYLE_DISPLAY_INLINE_BOX ||
+                      display->mDisplay == NS_STYLE_DISPLAY_BOX);
 
         rv = NS_NewBoxFrame(mPresShell, &newFrame, PR_FALSE, nsnull);
 

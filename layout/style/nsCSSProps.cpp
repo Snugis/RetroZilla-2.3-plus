@@ -128,7 +128,14 @@ static const CSSPropertyAlias gAliases[] = {
   { "background-origin", eCSSProperty__moz_background_origin },
   { "column-count", eCSSProperty__moz_column_count },
   { "column-width", eCSSProperty__moz_column_width },
-  { "column-gap", eCSSProperty__moz_column_gap }
+  { "column-gap", eCSSProperty__moz_column_gap },
+  // CSS flexbox: these map straight onto the XUL box properties ("flex",
+  // "flex-direction" and "order" need more than an alias and are handled in
+  // nsCSSParser).
+  { "flex-grow", eCSSProperty_box_flex },
+  { "align-items", eCSSProperty_box_align },
+  { "justify-content", eCSSProperty_box_pack },
+  { "flex-direction", eCSSProperty_box_orient }
   // Don't forget to update the sizeof in CSSPropertyAlias above with the
   // longest string when you add stuff here.
 };
@@ -553,6 +560,11 @@ const PRInt32 nsCSSProps::kDisplayKTable[] = {
   eCSSKeyword_table_caption,      NS_STYLE_DISPLAY_TABLE_CAPTION,
   eCSSKeyword__moz_box,           NS_STYLE_DISPLAY_BOX,
   eCSSKeyword__moz_inline_box,    NS_STYLE_DISPLAY_INLINE_BOX,
+  // CSS flexbox containers are laid out by the XUL box frame (see
+  // nsCSSParser::ParseFlex* for the flex properties).  They get their own
+  // display values so that they stay block-level instead of replaced.
+  eCSSKeyword_flex,               NS_STYLE_DISPLAY_FLEX,
+  eCSSKeyword_inline_flex,        NS_STYLE_DISPLAY_INLINE_FLEX,
   eCSSKeyword__moz_grid,          NS_STYLE_DISPLAY_GRID,
   eCSSKeyword__moz_inline_grid,   NS_STYLE_DISPLAY_INLINE_GRID,
   eCSSKeyword__moz_grid_group,    NS_STYLE_DISPLAY_GRID_GROUP,
@@ -962,9 +974,12 @@ const PRInt32 nsCSSProps::kWhitespaceKTable[] = {
 const PRInt32 nsCSSProps::kBoxAlignKTable[] = {
   eCSSKeyword_stretch,  NS_STYLE_BOX_ALIGN_STRETCH,
   eCSSKeyword_start,   NS_STYLE_BOX_ALIGN_START,
+  // CSS flexbox spellings, for the align-items alias
+  eCSSKeyword_flex_start, NS_STYLE_BOX_ALIGN_START,
   eCSSKeyword_center, NS_STYLE_BOX_ALIGN_CENTER,
   eCSSKeyword_baseline, NS_STYLE_BOX_ALIGN_BASELINE, 
   eCSSKeyword_end, NS_STYLE_BOX_ALIGN_END, 
+  eCSSKeyword_flex_end, NS_STYLE_BOX_ALIGN_END, 
   eCSSKeyword_UNKNOWN,-1
 };
 
@@ -979,6 +994,9 @@ const PRInt32 nsCSSProps::kBoxOrientKTable[] = {
   eCSSKeyword_vertical,   NS_STYLE_BOX_ORIENT_VERTICAL,
   eCSSKeyword_inline_axis, NS_STYLE_BOX_ORIENT_HORIZONTAL,
   eCSSKeyword_block_axis, NS_STYLE_BOX_ORIENT_VERTICAL, 
+  // CSS flexbox spellings, for the flex-direction alias
+  eCSSKeyword_row, NS_STYLE_BOX_ORIENT_HORIZONTAL,
+  eCSSKeyword_column, NS_STYLE_BOX_ORIENT_VERTICAL,
   eCSSKeyword_UNKNOWN,-1
 };
 
@@ -987,6 +1005,11 @@ const PRInt32 nsCSSProps::kBoxPackKTable[] = {
   eCSSKeyword_center,   NS_STYLE_BOX_PACK_CENTER,
   eCSSKeyword_end, NS_STYLE_BOX_PACK_END,
   eCSSKeyword_justify, NS_STYLE_BOX_PACK_JUSTIFY, 
+  // CSS flexbox spellings, for the justify-content alias
+  eCSSKeyword_flex_start, NS_STYLE_BOX_PACK_START,
+  eCSSKeyword_flex_end, NS_STYLE_BOX_PACK_END,
+  eCSSKeyword_space_between, NS_STYLE_BOX_PACK_JUSTIFY,
+  eCSSKeyword_space_around, NS_STYLE_BOX_PACK_CENTER,
   eCSSKeyword_UNKNOWN,-1
 };
 
