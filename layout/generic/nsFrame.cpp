@@ -5146,6 +5146,41 @@ nsFrame::GetMinSize(nsBoxLayoutState& aState, nsSize& aSize)
        AddInset(metrics->mMinSize);
        nsIBox::AddCSSMinSize(aState, this, metrics->mMinSize);
     }
+
+    // CSS flexbox: the automatic minimum size of a flex item is its content
+    // size, clamped by the specified size.  The XUL box code takes the minimum
+    // height/width straight from the block content, so an HTML block with an
+    // explicit CSS height/width inside a flex container grew to the size of
+    // its children (#ovfh in flex-test: height 40px became 200px).  Clamp it
+    // with the CSS height/width, unless the author also gave an explicit
+    // min-height/min-width (note: an unset min-height is coord 0, not "no
+    // value").  XUL elements keep their old behaviour.
+    nsIContent* rzContent = GetContent();
+    if (rzContent && rzContent->IsContentOfType(nsIContent::eHTML)) {
+      const nsStylePosition* rzPos = GetStylePosition();
+      if (rzPos) {
+        PRBool rzHasMinH =
+          (rzPos->mMinHeight.GetUnit() == eStyleUnit_Percent &&
+           rzPos->mMinHeight.GetPercentValue() > 0.0f) ||
+          (rzPos->mMinHeight.GetUnit() == eStyleUnit_Coord &&
+           rzPos->mMinHeight.GetCoordValue() > 0);
+        if (rzPos->mHeight.GetUnit() == eStyleUnit_Coord && !rzHasMinH) {
+          nscoord rzH = rzPos->mHeight.GetCoordValue();
+          if (metrics->mMinSize.height > rzH)
+            metrics->mMinSize.height = rzH;
+        }
+        PRBool rzHasMinW =
+          (rzPos->mMinWidth.GetUnit() == eStyleUnit_Percent &&
+           rzPos->mMinWidth.GetPercentValue() > 0.0f) ||
+          (rzPos->mMinWidth.GetUnit() == eStyleUnit_Coord &&
+           rzPos->mMinWidth.GetCoordValue() > 0);
+        if (rzPos->mWidth.GetUnit() == eStyleUnit_Coord && !rzHasMinW) {
+          nscoord rzW = rzPos->mWidth.GetCoordValue();
+          if (metrics->mMinSize.width > rzW)
+            metrics->mMinSize.width = rzW;
+        }
+      }
+    }
   }
 
   aSize = metrics->mMinSize;
@@ -5525,8 +5560,20 @@ nsFrame::BoxReflow(nsBoxLayoutState& aState,
          metrics->mOverflow.width = aDesiredSize.mOverflowArea.XMost();
          metrics->mOverflow.height = aDesiredSize.mOverflowArea.YMost();
 
+         // A CSS height wins over the content: if the author gave this frame
+         // an explicit height, children that overflow (floats, oversized
+         // content) must not stretch it.  Block children of a flex container
+         // (.main, #pageHeader on old-games.ru) go through this box layout
+         // path, and without this check the box grew to its overflow area
+         // (the 98px page header became 210px tall).  XUL elements take their
+         // height from the |height| attribute, not from CSS, so they keep the
+         // old "include overflow" behaviour.
+         const nsStylePosition* rzPos = GetStylePosition();
+         PRBool rzFixedHeight =
+           rzPos && rzPos->mHeight.GetUnit() == eStyleUnit_Coord;
+
          // include the overflow size in our child's rect?
-         if (metrics->mIncludeOverflow) {
+         if (metrics->mIncludeOverflow && !rzFixedHeight) {
              //printf("OutsideChildren width=%d, height=%d\n", aDesiredSize.mOverflowArea.width, aDesiredSize.mOverflowArea.height);
              aDesiredSize.width = aDesiredSize.mOverflowArea.XMost();
              if (aDesiredSize.width <= aWidth)
