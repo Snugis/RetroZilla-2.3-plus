@@ -532,6 +532,7 @@ void nsCSSValue::AppendToString(nsAString& aBuffer,
     case eCSSUnit_XHeight:      aBuffer.AppendLiteral("ex");   break;
     case eCSSUnit_CapHeight:    aBuffer.AppendLiteral("cap");  break;
     case eCSSUnit_Char:         aBuffer.AppendLiteral("ch");   break;
+    case eCSSUnit_REM:          aBuffer.AppendLiteral("rem");  break;
     case eCSSUnit_Pixel:        aBuffer.AppendLiteral("px");   break;
     case eCSSUnit_Proportional: aBuffer.AppendLiteral("*");    break;
     case eCSSUnit_Degree:       aBuffer.AppendLiteral("deg");  break;

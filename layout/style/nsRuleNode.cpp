@@ -188,6 +188,28 @@ nsString& Unquote(nsString& aString)
   return aString;
 }
 
+/*
+ * The style context of the root element: the topmost context in the chain
+ * (in this Gecko version the root element's context has no parent).  The rem
+ * unit is relative to its font size.
+ */
+static nsStyleContext*
+RootElementStyleContext(nsStyleContext* aStyleContext)
+{
+  nsStyleContext* cur = aStyleContext;
+
+  if (!cur) {
+    return nsnull;
+  }
+  for (;;) {
+    nsStyleContext* parent = cur->GetParent();
+    if (!parent) {
+      return cur;
+    }
+    cur = parent;
+  }
+}
+
 nscoord CalcLength(const nsCSSValue& aValue,
                    const nsFont* aFont, 
                    nsStyleContext* aStyleContext,
@@ -230,6 +252,21 @@ nscoord CalcLength(const nsCSSValue& aValue,
       NS_NOTYETIMPLEMENTED("cap height unit");
       nscoord capHeight = ((font->size / 3) * 2); // XXX HACK!
       return NSToCoordRound(aValue.GetFloatValue() * (float)capHeight);
+    }
+    case eCSSUnit_REM: {
+      /* Relative to the root element's font size, not to ours. */
+      nscoord rootSize = 0;
+      nsStyleContext* rootSC = RootElementStyleContext(aStyleContext);
+      if (rootSC) {
+        rootSize = rootSC->GetStyleFont()->mFont.size;
+      } else if (aPresContext) {
+        const nsFont* defaultFont =
+          aPresContext->GetDefaultFont(kPresContext_DefaultVariableFont_ID);
+        if (defaultFont) {
+          rootSize = defaultFont->size;
+        }
+      }
+      return NSToCoordRound(aValue.GetFloatValue() * (float)rootSize);
     }
     default:
       NS_NOTREACHED("unexpected unit");
@@ -1901,7 +1938,27 @@ nsRuleNode::SetFont(nsPresContext* aPresContext, nsStyleContext* aContext,
     }
   }
   else if (aFontData.mSize.IsLengthUnit()) {
-    aFont->mSize = CalcLength(aFontData.mSize, &aParentFont->mFont, nsnull, aPresContext, aInherited);
+    nscoord fontSize;
+    if (aFontData.mSize.GetUnit() == eCSSUnit_REM) {
+      /*
+       * rem on font-size is relative to the root element's font size; on the
+       * root element itself it refers to the initial font size (the font we
+       * inherited from), which also keeps this from recursing.
+       */
+      nsStyleContext* rootSC = RootElementStyleContext(aContext);
+      if (rootSC && rootSC != aContext) {
+        fontSize = NSToCoordRound(aFontData.mSize.GetFloatValue() *
+                                  (float)rootSC->GetStyleFont()->mFont.size);
+      } else {
+        fontSize = NSToCoordRound(aFontData.mSize.GetFloatValue() *
+                                  (float)aParentFont->mFont.size);
+      }
+      aInherited = PR_TRUE;
+    } else {
+      fontSize = CalcLength(aFontData.mSize, &aParentFont->mFont, nsnull,
+                            aPresContext, aInherited);
+    }
+    aFont->mSize = fontSize;
     zoom = aFontData.mSize.IsFixedLengthUnit() ||
            aFontData.mSize.GetUnit() == eCSSUnit_Pixel;
   }

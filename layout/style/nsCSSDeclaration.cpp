@@ -492,6 +492,7 @@ PRBool nsCSSDeclaration::AppendCSSValueToString(nsCSSProperty aProperty, const n
     case eCSSUnit_XHeight:      aResult.AppendLiteral("ex");   break;
     case eCSSUnit_CapHeight:    aResult.AppendLiteral("cap");  break;
     case eCSSUnit_Char:         aResult.AppendLiteral("ch");   break;
+    case eCSSUnit_REM:          aResult.AppendLiteral("rem");  break;
 
     case eCSSUnit_Pixel:        aResult.AppendLiteral("px");   break;
 

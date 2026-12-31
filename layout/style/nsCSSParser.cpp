@@ -3679,6 +3679,7 @@ PRBool CSSParserImpl::TranslateDimension(nsresult& aErrorCode,
     nsCSSKeyword id = nsCSSKeywords::LookupKeyword(aUnit);
     switch (id) {
       case eCSSKeyword_em:    units = eCSSUnit_EM;          type = VARIANT_LENGTH;  break;
+      case eCSSKeyword_rem:   units = eCSSUnit_REM;         type = VARIANT_LENGTH;  break;
       case eCSSKeyword_ex:    units = eCSSUnit_XHeight;     type = VARIANT_LENGTH;  break;
       case eCSSKeyword_ch:    units = eCSSUnit_Char;        type = VARIANT_LENGTH;  break;
       case eCSSKeyword_px:    units = eCSSUnit_Pixel;       type = VARIANT_LENGTH;  break;
