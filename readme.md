@@ -6,7 +6,7 @@ websites expect. The target is unchanged: a usable browser for Windows 95 / Wind
 class machines.
 
 Everything listed below is implemented inside the engine (`js/src`, `dom`, `content`,
-`layout`) - nothing is a page-level polyfill. The fork is 35 commits on top of a RetroZilla 2.3
+`layout`) - nothing is a page-level polyfill. The fork is 36 commits on top of a RetroZilla 2.3
 source import (with the altpc patch); run `git log --oneline` to see them individually.
 
 ## Download
@@ -57,6 +57,10 @@ the profile is created in `%APPDATA%\RetroZilla` on first start).
 * XPConnect: trailing scalar and string arguments may be omitted by JavaScript callers, so
   `getComputedStyle(el)`, `cloneNode()`, `removeEventListener(type, listener)` and friends work
   as in modern browsers
+* `Promise` (`then`/`catch`/`finally`, `resolve`/`reject`/`all`/`race`, thenable assimilation),
+  `fetch()` (`text()`/`json()`, `status`/`ok`/`statusText`/`headers`, GET/POST bodies,
+  plain-object or headers-object `init`) and `queueMicrotask()` - plain JS on top of
+  `setTimeout` and `XMLHttpRequest`, installed as globals of every window
 * `getAttribute('class')` and `className` return the class attribute the way it was set
   (whitespace preserved), `getAttribute('type')` on `<input>` keeps the case it was written in
   while the `type` property stays lowercase
@@ -98,8 +102,9 @@ the profile is created in `%APPDATA%\RetroZilla` on first start).
 * CSS3 Selectors Test (<https://tools.css3.info/selectors-test/test.html>):
   **41 of 41 selectors passed, 0 buggy, 0 unsupported - 574 of 574 checks**
 * local test pages used during development (not part of the source tree): ES6 syntax and
-  standard library (92 checks), Selectors API, DOM API, `rem`, `border-radius`, window shims,
-  plus xpcshell suites for the JavaScript engine
+  standard library (92 checks), `Promise`/`fetch` (27), Acid3 conformance fixes (41),
+  Selectors API, DOM API, `rem`, `border-radius`, window shims (21), plus xpcshell suites for
+  the JavaScript engine
 
 ## Building
 
