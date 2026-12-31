@@ -6,8 +6,14 @@ websites expect. The target is unchanged: a usable browser for Windows 95 / Wind
 class machines.
 
 Everything listed below is implemented inside the engine (`js/src`, `dom`, `content`,
-`layout`) - nothing is a page-level polyfill. The fork is 27 commits on top of a RetroZilla 2.3
+`layout`) - nothing is a page-level polyfill. The fork is 29 commits on top of a RetroZilla 2.3
 source import (with the altpc patch); run `git log --oneline` to see them individually.
+
+## Download
+
+Ready-to-run Windows build: **[Releases](https://github.com/Snugis/RetroZilla-2.3-plus/releases/latest)**
+(`RetroZilla-2.3-plus-win32.zip` - unpack it and run `retrozilla.exe`, no installer needed;
+the profile is created in `%APPDATA%\RetroZilla` on first start).
 
 ## JavaScript (SpiderMonkey 1.7, `js/src`)
 
