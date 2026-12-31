@@ -1194,6 +1194,11 @@ nsBoxFrame::InsertFrames(nsIAtom*        aListName,
    // insert the child frames
    mFrames.InsertFrames(this, aPrevFrame, aFrameList);
 
+   // Children added after the initial child list (which is what happens when
+   // content is parsed incrementally) still have to be put into ordinal
+   // order: "order" / -moz-box-ordinal-group.
+   CheckBoxOrder(state);
+
    // notify the layout manager
    if (mLayoutManager)
      mLayoutManager->ChildrenInserted(this, state, aPrevFrame, aFrameList);
@@ -1220,6 +1225,9 @@ nsBoxFrame::AppendFrames(nsIAtom*        aListName,
 
    // append the new frames
    mFrames.AppendFrames(this, aFrameList);
+
+   // see InsertFrames: keep the children in ordinal order
+   CheckBoxOrder(state);
 
    // notify the layout manager
    if (mLayoutManager)
