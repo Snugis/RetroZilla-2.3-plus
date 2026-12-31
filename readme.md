@@ -6,7 +6,7 @@ websites expect. The target is unchanged: a usable browser for Windows 95 / Wind
 class machines.
 
 Everything listed below is implemented inside the engine (`js/src`, `dom`, `content`,
-`layout`) - nothing is a page-level polyfill. The fork is 29 commits on top of a RetroZilla 2.3
+`layout`) - nothing is a page-level polyfill. The fork is 31 commits on top of a RetroZilla 2.3
 source import (with the altpc patch); run `git log --oneline` to see them individually.
 
 ## Download
@@ -74,6 +74,9 @@ the profile is created in `%APPDATA%\RetroZilla` on first start).
 
 ## Test results
 
+* Acid3 (<http://acid3.acidtests.org/>): **70 / 100** (64 / 100 before the ES3/ES5 conformance
+  fixes; the remaining failures are DOM Range, DOM Traversal (`createNodeIterator`),
+  `XMLHttpRequest` progress events, SVG, XML well-formedness and the DOM event capture model)
 * CSS3 Selectors Test (<https://tools.css3.info/selectors-test/test.html>):
   **41 of 41 selectors passed, 0 buggy, 0 unsupported - 574 of 574 checks**
 * local test pages used during development (not part of the source tree): ES6 syntax and
