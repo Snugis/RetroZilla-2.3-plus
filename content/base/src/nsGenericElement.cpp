@@ -112,6 +112,7 @@
 #include "nsIDOMNSFeatureFactory.h"
 #include "nsIDOMDocumentType.h"
 #include "nsIDOMChildNode.h"
+#include "nsDOMStringMap.h"
 
 
 /**
@@ -1830,6 +1831,20 @@ nsGenericElement::Closest(const nsAString& aSelectors, nsIDOMElement** aReturn)
     NS_ADDREF(*aReturn);
   }
 
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetDataset(nsIDOMDOMStringMap** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsDOMStringMap* map = new nsDOMStringMap(this);
+  NS_ENSURE_TRUE(map, NS_ERROR_OUT_OF_MEMORY);
+
+  NS_ADDREF(map);
+  *aReturn = map;
   return NS_OK;
 }
 

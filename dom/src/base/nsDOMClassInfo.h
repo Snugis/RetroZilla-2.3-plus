@@ -48,6 +48,7 @@
 
 class nsIDOMWindow;
 class nsIDOMNSHTMLOptionCollection;
+class nsIDOMDOMStringMap;
 class nsIPluginInstance;
 class nsIForm;
 class nsIDOMNode;
@@ -1541,6 +1542,41 @@ public:
   static nsIClassInfo *doCreate(nsDOMClassInfoData* aData)
   {
     return new nsStorageSH(aData);
+  }
+};
+
+// Element.dataset (HTML5 DOMStringMap)
+
+class nsDOMStringMapSH : public nsDOMGenericSH
+{
+protected:
+  nsDOMStringMapSH(nsDOMClassInfoData* aData) : nsDOMGenericSH(aData)
+  {
+  }
+
+  virtual ~nsDOMStringMapSH()
+  {
+  }
+
+public:
+  NS_IMETHOD NewResolve(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
+                        JSObject *obj, jsval id, PRUint32 flags,
+                        JSObject **objp, PRBool *_retval);
+  NS_IMETHOD SetProperty(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
+                         JSObject *obj, jsval id, jsval *vp, PRBool *_retval);
+  NS_IMETHOD DelProperty(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
+                         JSObject *obj, jsval id, jsval *vp, PRBool *_retval);
+  NS_IMETHOD NewEnumerate(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
+                          JSObject *obj, PRUint32 enum_op, jsval *statep,
+                          jsid *idp, PRBool *_retval);
+
+  // Helper for the accessor functions (they are plain JSPropertyOps).
+  static nsresult MapFromJSObject(JSContext *cx, JSObject *obj,
+                                  nsIDOMDOMStringMap **aMap);
+
+  static nsIClassInfo *doCreate(nsDOMClassInfoData* aData)
+  {
+    return new nsDOMStringMapSH(aData);
   }
 };
 

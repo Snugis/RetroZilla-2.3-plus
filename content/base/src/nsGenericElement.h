@@ -613,6 +613,7 @@ public:
   NS_IMETHOD Matches(const nsAString& aSelectors, PRBool* aReturn);
   NS_IMETHOD Closest(const nsAString& aSelectors, nsIDOMElement** aReturn);
   NS_IMETHOD GetChildren(nsIDOMNodeList** aChildren);
+  NS_IMETHOD GetDataset(nsIDOMDOMStringMap** aReturn);
 
   NS_IMETHOD GetFirstElementChild(nsIDOMElement** aReturn);
   NS_IMETHOD GetLastElementChild(nsIDOMElement** aReturn);

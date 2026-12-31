@@ -40,6 +40,7 @@
 #include "nsIDOMNode.idl"
 
 interface nsIDOMDOMTokenList;
+interface nsIDOMDOMStringMap;
 
 /**
  * The nsIDOMElement interface represents an element in an HTML or 
@@ -51,7 +52,7 @@ interface nsIDOMDOMTokenList;
  * @status FROZEN
  */
 
-[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a07)]
+[scriptable, uuid(7c1f5b1e-9a2d-4d1e-8b3a-6f0c2e5d9a0c)]
 interface nsIDOMElement : nsIDOMNode
 {
   readonly attribute DOMString        tagName;
@@ -126,5 +127,9 @@ interface nsIDOMElement : nsIDOMNode
   readonly attribute nsIDOMElement   previousElementSibling;
   readonly attribute nsIDOMElement   nextElementSibling;
   readonly attribute unsigned long   childElementCount;
+
+  // HTML5 dataset: the element's data-* attributes as camelCased properties
+  // (the named properties are provided by nsDOMStringMapSH).
+  readonly attribute nsIDOMDOMStringMap dataset;
 
 };

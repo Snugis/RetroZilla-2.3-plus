@@ -118,6 +118,7 @@
 #include "nsIDOMNamedNodeMap.h"
 #include "nsIDOMDOMStringList.h"
 #include "nsIDOMDOMTokenList.h"
+#include "nsIDOMDOMStringMap.h"
 #include "nsIDOMNameList.h"
 
 // HTMLFormElement helper includes
@@ -856,6 +857,15 @@ static nsDOMClassInfoData sClassInfoData[] = {
 
   NS_DEFINE_CLASSINFO_DATA(DOMTokenList, nsDOMGenericSH,
                            DOM_DEFAULT_SCRIPTABLE_FLAGS)
+
+  // Element.dataset: arbitrary named properties, handled by the helper
+  NS_DEFINE_CLASSINFO_DATA(DOMStringMap, nsDOMStringMapSH,
+                           DOM_DEFAULT_SCRIPTABLE_FLAGS |
+                           nsIXPCScriptable::WANT_NEWRESOLVE |
+                           nsIXPCScriptable::WANT_SETPROPERTY |
+                           nsIXPCScriptable::WANT_DELPROPERTY |
+                           nsIXPCScriptable::DONT_ENUM_STATIC_PROPS |
+                           nsIXPCScriptable::WANT_NEWENUMERATE)
 
   NS_DEFINE_CLASSINFO_DATA(NameList, nsDOMGenericSH,
                            DOM_DEFAULT_SCRIPTABLE_FLAGS)
@@ -2474,6 +2484,10 @@ nsDOMClassInfo::Init()
 
   DOM_CLASSINFO_MAP_BEGIN(DOMTokenList, nsIDOMDOMTokenList)
     DOM_CLASSINFO_MAP_ENTRY(nsIDOMDOMTokenList)
+  DOM_CLASSINFO_MAP_END
+
+  DOM_CLASSINFO_MAP_BEGIN(DOMStringMap, nsIDOMDOMStringMap)
+    DOM_CLASSINFO_MAP_ENTRY(nsIDOMDOMStringMap)
   DOM_CLASSINFO_MAP_END
 
   DOM_CLASSINFO_MAP_BEGIN(NameList, nsIDOMNameList)
@@ -10040,6 +10054,250 @@ nsStorageSH::NewEnumerate(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
   return NS_OK;
 }
 
+
+// Element.dataset (HTML5 DOMStringMap)
+//
+// The data-* attributes are exposed as camelCased properties.  A resolved
+// property gets a getter/setter pair that always reads/writes the attribute,
+// so the DOM stays the single source of truth; property names that are not
+// resolved yet are handled by ::SetProperty below (and by ::DelProperty for
+// "delete dataset.foo").
+
+nsresult
+nsDOMStringMapSH::MapFromJSObject(JSContext *cx, JSObject *obj,
+                                  nsIDOMDOMStringMap **aMap)
+{
+  *aMap = nsnull;
+
+  nsCOMPtr<nsIXPConnectWrappedNative> wrapper;
+  nsresult rv = sXPConnect->GetWrappedNativeOfJSObject(cx, obj,
+                                                       getter_AddRefs(wrapper));
+  NS_ENSURE_SUCCESS(rv, rv);
+  NS_ENSURE_TRUE(wrapper, NS_ERROR_UNEXPECTED);
+
+  nsCOMPtr<nsIDOMDOMStringMap> map(do_QueryWrappedNative(wrapper));
+  NS_ENSURE_TRUE(map, NS_ERROR_UNEXPECTED);
+
+  *aMap = map;
+  NS_ADDREF(*aMap);
+  return NS_OK;
+}
+
+static JSBool JS_DLL_CALLBACK
+DOMStringMapGetProp(JSContext *cx, JSObject *obj, jsval id, jsval *vp)
+{
+  nsCOMPtr<nsIDOMDOMStringMap> map;
+  if (NS_FAILED(nsDOMStringMapSH::MapFromJSObject(cx, obj,
+                                                 getter_AddRefs(map)))) {
+    return JS_TRUE;
+  }
+
+  JSString *str = ::JS_ValueToString(cx, id);
+  if (!str) {
+    return JS_FALSE;
+  }
+
+  nsAutoString value;
+  if (NS_FAILED(map->GetDataAttr(nsDependentJSString(str), value))) {
+    *vp = JSVAL_VOID;
+    return JS_TRUE;
+  }
+
+  JSString *result =
+    ::JS_NewUCStringCopyN(cx,
+                          NS_REINTERPRET_CAST(const jschar *, value.get()),
+                          value.Length());
+  if (!result) {
+    return JS_FALSE;
+  }
+
+  *vp = STRING_TO_JSVAL(result);
+  return JS_TRUE;
+}
+
+static JSBool JS_DLL_CALLBACK
+DOMStringMapSetProp(JSContext *cx, JSObject *obj, jsval id, jsval *vp)
+{
+  nsCOMPtr<nsIDOMDOMStringMap> map;
+  if (NS_FAILED(nsDOMStringMapSH::MapFromJSObject(cx, obj,
+                                                 getter_AddRefs(map)))) {
+    return JS_TRUE;
+  }
+
+  JSString *str = ::JS_ValueToString(cx, id);
+  if (!str) {
+    return JS_FALSE;
+  }
+
+  JSString *value = ::JS_ValueToString(cx, *vp);
+  if (!value) {
+    return JS_FALSE;
+  }
+
+  nsresult rv = map->SetDataAttr(nsDependentJSString(str),
+                                 nsDependentJSString(value));
+  if (NS_FAILED(rv)) {
+    nsDOMClassInfo::ThrowJSException(cx, rv);
+    return JS_FALSE;
+  }
+
+  return JS_TRUE;
+}
+
+// Defines |id| on obj as an accessor property that reads/writes the data-*
+// attribute.
+static nsresult
+DefineDOMStringMapProp(JSContext *cx, JSObject *obj, jsval id)
+{
+  JSString *str = JSVAL_TO_STRING(id);
+  if (!::JS_DefineUCProperty(cx, obj, ::JS_GetStringChars(str),
+                             ::JS_GetStringLength(str), JSVAL_VOID,
+                             DOMStringMapGetProp, DOMStringMapSetProp,
+                             JSPROP_ENUMERATE)) {
+    return NS_ERROR_FAILURE;
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsDOMStringMapSH::NewResolve(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
+                             JSObject *obj, jsval id, PRUint32 flags,
+                             JSObject **objp, PRBool *_retval)
+{
+  if (!JSVAL_IS_STRING(id) || (flags & JSRESOLVE_ASSIGNING)) {
+    return NS_OK;
+  }
+
+  nsCOMPtr<nsIDOMDOMStringMap> map(do_QueryWrappedNative(wrapper));
+  NS_ENSURE_TRUE(map, NS_ERROR_UNEXPECTED);
+
+  PRBool has = PR_FALSE;
+  nsresult rv = map->HasDataAttr(nsDependentJSString(id), &has);
+  if (rv == NS_ERROR_DOM_SYNTAX_ERR) {
+    // An invalid dataset name is simply not a property of this object.
+    return NS_OK;
+  }
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  if (!has) {
+    return NS_OK;
+  }
+
+  rv = DefineDOMStringMapProp(cx, obj, id);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  *objp = obj;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsDOMStringMapSH::SetProperty(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
+                              JSObject *obj, jsval id, jsval *vp,
+                              PRBool *_retval)
+{
+  if (!JSVAL_IS_STRING(id)) {
+    return NS_OK;
+  }
+
+  nsCOMPtr<nsIDOMDOMStringMap> map(do_QueryWrappedNative(wrapper));
+  NS_ENSURE_TRUE(map, NS_ERROR_UNEXPECTED);
+
+  JSString *value = ::JS_ValueToString(cx, *vp);
+  NS_ENSURE_TRUE(value, NS_ERROR_FAILURE);
+
+  nsresult rv = map->SetDataAttr(nsDependentJSString(id),
+                                 nsDependentJSString(value));
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  // Make the property show up in "for (k in dataset)" and make later reads
+  // go to the attribute.
+  DefineDOMStringMapProp(cx, obj, id);
+
+  return NS_SUCCESS_I_DID_SOMETHING;
+}
+
+NS_IMETHODIMP
+nsDOMStringMapSH::DelProperty(nsIXPConnectWrappedNative *wrapper, JSContext *cx,
+                              JSObject *obj, jsval id, jsval *vp,
+                              PRBool *_retval)
+{
+  if (!JSVAL_IS_STRING(id)) {
+    return NS_OK;
+  }
+
+  nsCOMPtr<nsIDOMDOMStringMap> map(do_QueryWrappedNative(wrapper));
+  NS_ENSURE_TRUE(map, NS_ERROR_UNEXPECTED);
+
+  nsresult rv = map->RemoveDataAttr(nsDependentJSString(id));
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  return NS_SUCCESS_I_DID_SOMETHING;
+}
+
+NS_IMETHODIMP
+nsDOMStringMapSH::NewEnumerate(nsIXPConnectWrappedNative *wrapper,
+                               JSContext *cx, JSObject *obj, PRUint32 enum_op,
+                               jsval *statep, jsid *idp, PRBool *_retval)
+{
+  nsTArray<nsString> *names =
+    (nsTArray<nsString> *)JSVAL_TO_PRIVATE(*statep);
+
+  switch (enum_op) {
+    case JSENUMERATE_INIT:
+    {
+      nsCOMPtr<nsIDOMDOMStringMap> map(do_QueryWrappedNative(wrapper));
+      NS_ENSURE_TRUE(map, NS_ERROR_UNEXPECTED);
+
+      names = new nsTArray<nsString>();
+      NS_ENSURE_TRUE(names, NS_ERROR_OUT_OF_MEMORY);
+
+      PRUint32 count = 0;
+      map->GetDataAttrCount(&count);
+      for (PRUint32 i = 0; i < count; i++) {
+        nsString name;
+        if (NS_SUCCEEDED(map->GetDataAttrNameAt(i, name)) && !name.IsEmpty()) {
+          names->AppendElement(name);
+        }
+      }
+
+      *statep = PRIVATE_TO_JSVAL(names);
+
+      if (idp) {
+        *idp = INT_TO_JSVAL(names->Length());
+      }
+      break;
+    }
+    case JSENUMERATE_NEXT:
+      if (names && names->Length() != 0) {
+        nsString name = names->ElementAt(0);
+        JSString *str =
+          ::JS_NewUCStringCopyN(cx,
+                                NS_REINTERPRET_CAST(const jschar *, name.get()),
+                                name.Length());
+        NS_ENSURE_TRUE(str, NS_ERROR_OUT_OF_MEMORY);
+
+        JS_ValueToId(cx, STRING_TO_JSVAL(str), idp);
+
+        names->RemoveElementAt(0);
+        break;
+      }
+
+      // Fall through
+    case JSENUMERATE_DESTROY:
+      delete names;
+      *statep = JSVAL_NULL;
+      break;
+    default:
+      NS_NOTREACHED("Bad call from the JS engine");
+      return NS_ERROR_FAILURE;
+  }
+
+  return NS_OK;
+}
 
 // StorageList scriptable helper
 
