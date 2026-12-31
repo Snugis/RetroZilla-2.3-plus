@@ -43,7 +43,7 @@ interface nsIVariant;
 interface nsIDOMUserDataHandler;
 
 
-[scriptable, uuid(29fb2a18-1dd2-11b2-8dd9-a6fd5d5ad12f)]
+[scriptable, uuid(a3c1f2d4-5e6b-4c7d-8e9f-1a2b3c4d5e60)]
 interface nsIDOM3Node : nsISupports
 {
   // Introduced in DOM Level 3:
@@ -84,4 +84,8 @@ interface nsIDOM3Node : nsISupports
                                  in nsIDOMUserDataHandler handler);
   // Introduced in DOM Level 3:
   nsIVariant         getUserData(in DOMString key);
+
+  // RetroZilla extension (DOM4 Node.contains): true if |other| is this node
+  // or is a descendant of it.
+  boolean            contains(in nsIDOMNode other);
 };

@@ -623,6 +623,19 @@ nsDOMAttribute::IsSameNode(nsIDOMNode* aOther,
 }
 
 NS_IMETHODIMP
+nsDOMAttribute::Contains(nsIDOMNode* aOther,
+                         PRBool* aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+
+  /* Attributes are not part of the child tree, so only the attribute itself
+     can be "contained". */
+  nsIDOMNode *self = this;
+  *aReturn = nsNode3Tearoff::ContainsNode(self, aOther);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
 nsDOMAttribute::IsEqualNode(nsIDOMNode* aOther,
                             PRBool* aReturn)
 {

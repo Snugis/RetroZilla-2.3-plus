@@ -259,6 +259,15 @@ public:
   static nsresult GetTextContent(nsIContent *aContent,
                                  nsAString &aTextContent);
 
+  /**
+   * DOM4 Node.contains(): true if aOther is aContainer or a descendant of it.
+   * Walks the parentNode chain, so it works for any node type.  Shared by the
+   * nsIDOM3Node implementations of elements, documents, document fragments
+   * and attributes.  aContainer is an nsISupports so that callers can pass
+   * "this" without hitting an ambiguous nsISupports conversion.
+   */
+  static PRBool ContainsNode(nsISupports *aContainer, nsIDOMNode *aOther);
+
   static nsresult SetTextContent(nsIContent *aContent,
                                  const nsAString &aTextContent);
 

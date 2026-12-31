@@ -369,6 +369,16 @@ nsDocumentFragment::IsSameNode(nsIDOMNode* aOther,
 }
 
 NS_IMETHODIMP
+nsDocumentFragment::Contains(nsIDOMNode* aOther, PRBool* aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+
+  nsIDOMNode *self = this;
+  *aReturn = nsNode3Tearoff::ContainsNode(self, aOther);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
 nsDocumentFragment::IsEqualNode(nsIDOMNode* aOther, PRBool* aReturn)
 {
   NS_NOTYETIMPLEMENTED("nsDocumentFragment::IsEqualNode()");

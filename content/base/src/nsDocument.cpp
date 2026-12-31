@@ -3956,6 +3956,18 @@ nsDocument::IsSameNode(nsIDOMNode* aOther, PRBool* aReturn)
 }
 
 NS_IMETHODIMP
+nsDocument::Contains(nsIDOMNode* aOther, PRBool* aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+
+  /* nsIDOMXMLDocument is the unambiguous path from nsDocument to
+     nsISupports, a plain do_QueryInterface(this) is ambiguous here. */
+  nsIDOMXMLDocument *self = this;
+  *aReturn = nsNode3Tearoff::ContainsNode(self, aOther);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
 nsDocument::IsEqualNode(nsIDOMNode* aOther, PRBool* aReturn)
 {
   NS_NOTYETIMPLEMENTED("nsDocument::IsEqualNode()");

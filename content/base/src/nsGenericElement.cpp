@@ -418,6 +418,39 @@ nsNode3Tearoff::IsSameNode(nsIDOMNode* aOther,
   return NS_OK;
 }
 
+/* static */
+PRBool
+nsNode3Tearoff::ContainsNode(nsISupports *aContainer, nsIDOMNode *aOther)
+{
+  nsCOMPtr<nsIDOMNode> container(do_QueryInterface(aContainer));
+  if (!container)
+    return PR_FALSE;
+
+  nsCOMPtr<nsIDOMNode> node = aOther;
+
+  while (node) {
+    if (node.get() == container.get())
+      return PR_TRUE;
+
+    nsCOMPtr<nsIDOMNode> parent;
+    node->GetParentNode(getter_AddRefs(parent));
+    node.swap(parent);
+  }
+  return PR_FALSE;
+}
+
+NS_IMETHODIMP
+nsNode3Tearoff::Contains(nsIDOMNode* aOther, PRBool* aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+
+  /* The tearoff is not the node itself, compare with the nsIDOMNode of the
+     content.  A null aOther (or one that is not in this document) is simply
+     not contained. */
+  *aReturn = ContainsNode(mContent, aOther);
+  return NS_OK;
+}
+
 NS_IMETHODIMP
 nsNode3Tearoff::IsEqualNode(nsIDOMNode* aOther, PRBool* aReturn)
 {
