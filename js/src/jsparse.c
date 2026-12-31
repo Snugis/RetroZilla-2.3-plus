@@ -1616,7 +1616,9 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     }
 
     /* Body: a block, or an expression turned into "return expr;". */
+    ts->flags |= TSF_OPERAND;
     tt = js_GetToken(cx, ts);
+    ts->flags &= ~TSF_OPERAND;
     if (tt == TOK_LC) {
         funtc.nodeList = tc->nodeList;
         tc->nodeList = NULL;
@@ -5958,14 +5960,29 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 #endif /* JS_HAS_SHARP_VARS */
 
       case TOK_LP:
-        if (js_PeekToken(cx, ts) == TOK_RP) {
+      {
+        JSTokenType tt2;
+
+        /*
+         * Peek inside the parentheses to spot "()" (which is only legal as
+         * the head of an arrow function).  The peek must be done in operand
+         * mode, otherwise a regular expression right after "(" - as in
+         * "(/re/.test(s))" - would be mis-lexed as division and cached in
+         * the lookahead buffer.
+         */
+        ts->flags |= TSF_OPERAND;
+        tt2 = js_PeekToken(cx, ts);
+        ts->flags &= ~TSF_OPERAND;
+        if (tt2 == TOK_RP) {
             /*
-             * "()" is only legal as the head of an arrow function.  Check
-             * for "=>" right away so that the empty marker node built below
-             * can never leak into an ordinary expression.
+             * Check for "=>" right away so that the empty marker node built
+             * below can never leak into an ordinary expression.
              */
             (void) js_GetToken(cx, ts);         /* consume ')' */
-            if (js_PeekToken(cx, ts) != TOK_ARROW) {
+            ts->flags |= TSF_OPERAND;
+            tt2 = js_PeekToken(cx, ts);
+            ts->flags &= ~TSF_OPERAND;
+            if (tt2 != TOK_ARROW) {
                 js_ReportCompileErrorNumber(cx, ts,
                                             JSREPORT_TS | JSREPORT_ERROR,
                                             JSMSG_SYNTAX_ERROR);
@@ -6010,6 +6027,7 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             pn->pn_kid = pn2;
         }
         break;
+      }
 
 #if JS_HAS_XML_SUPPORT
       case TOK_STAR:
