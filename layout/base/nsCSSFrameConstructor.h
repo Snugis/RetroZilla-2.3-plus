@@ -220,6 +220,15 @@ private:
 
   void RestyleLaterSiblings(nsIContent*     aContent);
 
+  /**
+   * Post a restyle for the siblings whose structural pseudo-classes
+   * (:first-child, :last-child, :only-child, :nth-child(), :nth-last-child())
+   * may have changed because a child was inserted or removed at
+   * aIndexInContainer.
+   */
+  void RestyleSiblingsOnChildChange(nsIContent* aContainer,
+                                    PRInt32     aIndexInContainer);
+
   nsresult InitAndRestoreFrame (const nsFrameConstructorState& aState,
                                 nsIContent*                    aContent,
                                 nsIFrame*                      aParentFrame,

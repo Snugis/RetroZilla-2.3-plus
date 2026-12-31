@@ -8673,6 +8673,16 @@ nsCSSFrameConstructor::ContentAppended(nsIContent*     aContainer,
   }
 #endif
 
+  /* The former last child may have lost its :last-child match.  The appended
+     nodes themselves are new: their frames are built from the current DOM, so
+     they do not need a restyle. */
+  if (aContainer && aNewIndexInContainer > 0) {
+    nsIContent* prev = aContainer->GetChildAt(aNewIndexInContainer - 1);
+    if (prev && prev->IsContentOfType(nsIContent::eELEMENT)) {
+      PostRestyleEvent(prev, nsReStyleHint(eReStyle_Self), NS_STYLE_HINT_NONE);
+    }
+  }
+
 #ifdef MOZ_XUL
   if (aContainer) {
     nsCOMPtr<nsIAtom> tag;
@@ -9304,6 +9314,10 @@ nsCSSFrameConstructor::ContentInserted(nsIContent*            aContainer,
     }
   }
 #endif
+
+  /* The siblings of the new child may have lost or gained a structural
+     pseudo-class match (:first-child, :last-child, :nth-child(), ...). */
+  RestyleSiblingsOnChildChange(aContainer, aIndexInContainer);
 
   nsresult rv = NS_OK;
 
@@ -9938,6 +9952,11 @@ nsCSSFrameConstructor::ContentRemoved(nsIContent*     aContainer,
     }
   }
 #endif
+
+  /* The child that took the removed child's place and the ones after it have
+     new :nth-child() indices, and the previous sibling may have become the new
+     :last-child. */
+  RestyleSiblingsOnChildChange(aContainer, aIndexInContainer);
 
   nsFrameManager *frameManager = mPresShell->FrameManager();
   nsPresContext *presContext = mPresShell->GetPresContext();
@@ -10683,6 +10702,52 @@ nsCSSFrameConstructor::RestyleLaterSiblings(nsIContent *aContent)
     nsIFrame* primaryFrame = nsnull;
     mPresShell->GetPrimaryFrameFor(child, &primaryFrame);
     RestyleElement(child, primaryFrame, NS_STYLE_HINT_NONE);
+  }
+}
+
+/*
+ * A child was inserted or removed at aIndexInContainer: the structural
+ * pseudo-classes of its siblings may have changed.  This tree has no
+ * "has sibling-dependent selectors" flag to consult (HasStatefulSelectors()
+ * does not exist yet), so the affected siblings are restyled unconditionally,
+ * through a restyle event so that it happens after frame construction:
+ *   - the previous sibling and everything after it can lose or gain
+ *     :first-child / :last-child / :only-child and their :nth-child() index
+ *     shifts;
+ *   - when there is no previous element sibling, the child now at the index
+ *     and its later siblings are the ones affected.
+ * Appending only needs the old last child restyled (the appended nodes were
+ * just created, their frames are built from the current DOM), which is O(1)
+ * and keeps building big lists by appendChild() cheap.
+ */
+void
+nsCSSFrameConstructor::RestyleSiblingsOnChildChange(nsIContent* aContainer,
+                                                    PRInt32     aIndexInContainer)
+{
+  if (!aContainer || aIndexInContainer < 0) {
+    return;
+  }
+
+  PRInt32 count = aContainer->GetChildCount();
+  PRInt32 prevIndex = aIndexInContainer - 1;
+
+  if (prevIndex >= 0 && prevIndex < count) {
+    nsIContent* prev = aContainer->GetChildAt(prevIndex);
+    if (prev && prev->IsContentOfType(nsIContent::eELEMENT)) {
+      PostRestyleEvent(prev,
+                       nsReStyleHint(eReStyle_Self | eReStyle_LaterSiblings),
+                       NS_STYLE_HINT_NONE);
+      return;
+    }
+  }
+
+  if (aIndexInContainer < count) {
+    nsIContent* child = aContainer->GetChildAt(aIndexInContainer);
+    if (child && child->IsContentOfType(nsIContent::eELEMENT)) {
+      PostRestyleEvent(child,
+                       nsReStyleHint(eReStyle_Self | eReStyle_LaterSiblings),
+                       NS_STYLE_HINT_NONE);
+    }
   }
 }
 

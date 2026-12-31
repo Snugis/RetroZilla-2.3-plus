@@ -2413,7 +2413,8 @@ CSSParserImpl::ParseAttributeSelector(PRInt32&       aDataMask,
               "prompt",        "standby",    "summary",
               "title",         "class",      "archive",
               "cite",          "datetime",   "href",
-              "name",          nsnull
+              "id",            "for",        "name",
+              nsnull
             };
             short i = 0;
             const char* htmlAttr;
