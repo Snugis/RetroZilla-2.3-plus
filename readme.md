@@ -6,7 +6,7 @@ ES5/ES6, DOM4/HTML5 and CSS3 web-platform APIs.
 **Download:** `RetroZilla-2.3-plus-win32.zip` (unpack, then run `retrozilla.exe`; no installer,
 the profile is created in `%APPDATA%\RetroZilla` on first start).
 
-SHA-256 of the zip: `CC518005B2248B38E25227CC3F57CE8097D9074C8AC3E339AD580ACEACD5E4F7`
+SHA-256 of the zip: `A27F0F81F5D848FA7B4869DB2971DF599E4B919B7DE59156E20F2A59D18EA855`
 
 ## What is in this build
 
