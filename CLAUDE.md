@@ -32,16 +32,11 @@ C:\rz\run-msys.cmd /c/rz/build.sh inc layout/build
 # deploy obj\dist\bin into the runtime (kills retrozilla, drops xpti.dat/compreg.dat)
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\rz\deploy-all.ps1
 
-# one page: start, check alive, screenshot, log
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\rz\runpage.ps1 `
-  -page rect-test2.html `
-  -exe 'C:\Users\alex\Desktop\RetroZilla-2.3-neu\retrozilla\retrozilla.exe' `
-  -prof C:\rz\prof_rt4 -out C:\rz\out.txt -shot C:\rz\shot.png -wait 16
-
-# regression: 12 local pages -> C:\rz\t1.txt ; Acid3 (81/100) -> C:\rz\rzcheck.txt
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\rz\rzpages.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\rz\rzcheck.ps1 `
-  -page http://acid3.acidtests.org/ -shot C:\rz\acid.png -wait 55
+# regression: all counting test pages -> C:\rz\runtests.txt; -acid also takes an
+# Acid3 (81/100) screenshot. Uses its own profile and leaves a running RetroZilla alone.
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\rz\runtests.ps1 -acid
+# some pages only (file names from the test folder, or URLs)
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\rz\runtests.ps1 -pages flex-test.html
 
 # release: rebuild ZIP (prints sha256), then update readme.md / release-body.md, commit, re-tag
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\rz\mk-release.ps1
@@ -50,8 +45,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\rz\mk-release.ps1
 Execution policy is `Restricted`: always `powershell -NoProfile -ExecutionPolicy Bypass -File …`.
 Anything that takes more than ~20 s must be started with `Start-Process … -WindowStyle Hidden`
 and polled through its log file (foreground commands get killed when the next one starts).
-`C:\rz\cleanprof.ps1` must run before a browser test, otherwise RetroZilla restores every
-tab of every earlier run from `crashrecovery.dat`.
+This build has no `-profile` or `-no-remote` switch: both are silently ignored. To run a
+test copy, set `MOZ_APPDATA_DIR=<empty folder>` and `MOZ_NO_REMOTE=1` (as `runtests.ps1`
+does). Without them it uses the user's own profile, or hands the URL to their open window.
+The older `runpage.ps1`, `rzpages.ps1`, `rzcheck.ps1` and `cleanprof.ps1` do that and stop
+every `retrozilla.exe`; do not use them.
 
 ## Hard rules (each one has already cost hours)
 

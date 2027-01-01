@@ -389,7 +389,14 @@ NS_METHOD nsAppFileLocationProvider::GetProductDirectory(nsILocalFile **aLocalFi
              do_GetService(NS_DIRECTORY_SERVICE_CONTRACTID, &rv);
     if (NS_FAILED(rv)) return rv;
     const char* prop = aLocal ? NS_WIN_LOCAL_APPDATA_DIR : NS_WIN_APPDATA_DIR;
-    rv = directoryService->Get(prop, NS_GET_IID(nsILocalFile), getter_AddRefs(localDir));
+    // MOZ_APPDATA_DIR moves the profile registry and profiles elsewhere, so
+    // that test runs (with MOZ_NO_REMOTE) leave the user's own data alone.
+    const char* overrideDir = PR_GetEnv("MOZ_APPDATA_DIR");
+    if (overrideDir && *overrideDir)
+        rv = NS_NewNativeLocalFile(nsDependentCString(overrideDir), PR_TRUE,
+                                   getter_AddRefs(localDir));
+    else
+        rv = directoryService->Get(prop, NS_GET_IID(nsILocalFile), getter_AddRefs(localDir));
     if (NS_SUCCEEDED(rv))
         rv = localDir->Exists(&exists);
     if (NS_FAILED(rv) || !exists)
