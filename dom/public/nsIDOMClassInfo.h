@@ -374,6 +374,10 @@ enum nsDOMClassInfoID {
 
   eDOMClassInfo_XULCommandEvent_id,
 
+  // ClientRect / ClientRectList objects (getBoundingClientRect/getClientRects)
+  eDOMClassInfo_ClientRect_id,
+  eDOMClassInfo_ClientRectList_id,
+
   // This one better be the last one in this list
   eDOMClassInfoIDCount
 };

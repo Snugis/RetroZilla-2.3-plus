@@ -664,6 +664,11 @@ public:
   NS_IMETHOD HasAttributeNS(const nsAString& aNamespaceURI,
                             const nsAString& aLocalName,
                             PRBool* aReturn);
+  // Element.getBoundingClientRect() / getClientRects().  Declared last so that
+  // the vtable slots of the methods above (and of the derived element classes
+  // in other translation units) do not move.
+  NS_IMETHOD GetBoundingClientRect(nsIDOMClientRect** aReturn);
+  NS_IMETHOD GetClientRects(nsIDOMClientRectList** aReturn);
 
   //----------------------------------------
 

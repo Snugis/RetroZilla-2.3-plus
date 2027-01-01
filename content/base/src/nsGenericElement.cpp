@@ -77,6 +77,7 @@
 #include "nsDOMError.h"
 #include "nsDOMString.h"
 #include "nsDOMTokenList.h"
+#include "nsDOMClientRect.h"
 #include "nsICSSParser.h"
 #include "nsICSSStyleRule.h"
 #include "nsIScriptSecurityManager.h"
@@ -1675,6 +1676,117 @@ nsGenericElement::GetClassList(nsIDOMDOMTokenList** aClassList)
   // after wrapping) owns the reference we hand out here.
   *aClassList = list;
   NS_ADDREF(*aClassList);
+  return NS_OK;
+}
+
+// ---------------------------------------------------------------------
+// Element.getBoundingClientRect() / getClientRects()
+// (Gecko 1.9 API; jQuery's .offset() uses getBoundingClientRect() when the
+// element has it and otherwise falls back to reading the scroll position.)
+// ---------------------------------------------------------------------
+
+// Fills aLeft/aTop/aWidth/aHeight with the border box of aFrame in CSS pixels,
+// relative to the top left corner of the viewport (so scrolling is already
+// taken out).  A null frame (display: none, or not in the document) gives an
+// all-zero rectangle, like the DOM spec asks for.
+static void
+RZFrameRectInViewport(nsIFrame* aFrame,
+                      float* aLeft, float* aTop, float* aWidth, float* aHeight)
+{
+  *aLeft = *aTop = *aWidth = *aHeight = 0.0f;
+
+  if (!aFrame) {
+    return;
+  }
+
+  nsPresContext* presContext = aFrame->GetPresContext();
+  if (!presContext) {
+    return;
+  }
+
+  nsIPresShell* shell = presContext->PresShell();
+  nsIFrame* rootFrame = shell ? shell->GetRootFrame() : nsnull;
+  if (!rootFrame) {
+    return;
+  }
+
+  // GetOffsetTo() switches to the view tree as soon as it reaches a frame with
+  // a view, so the scroll position of the enclosing scroll frames is included:
+  // the result is relative to the viewport, which is what the DOM wants here.
+  nsPoint offset = aFrame->GetOffsetTo(rootFrame);
+  nsSize size = aFrame->GetSize();
+  float t2p = presContext->TwipsToPixels();
+
+  *aLeft = offset.x * t2p;
+  *aTop = offset.y * t2p;
+  *aWidth = size.width * t2p;
+  *aHeight = size.height * t2p;
+}
+
+static nsIFrame*
+RZGetPrimaryFrameFor(nsIContent* aContent)
+{
+  nsIFrame* frame = nsnull;
+  nsIDocument* doc = aContent->GetDocument();
+  if (doc) {
+    // Same as Gecko 1.9 (nsGenericElement::GetBoundingClientRect) and as
+    // nsGenericHTMLElement::GetOffsetRect: flush all pending notifications so
+    // that the frames are up to date.  Without this a script that measures
+    // while the document is still loading -- or right after a DOM change --
+    // reads a frame that has not been reflowed yet, i.e. an all-zero
+    // rectangle.  This may destroy the presshell, so it has to happen before
+    // we look the shell up.
+    doc->FlushPendingNotifications(Flush_Layout);
+
+    nsIPresShell* shell = doc->GetShellAt(0);
+    if (shell) {
+      shell->GetPrimaryFrameFor(aContent, &frame);
+    }
+  }
+  return frame;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetBoundingClientRect(nsIDOMClientRect** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  float left, top, width, height;
+  RZFrameRectInViewport(RZGetPrimaryFrameFor(this),
+                        &left, &top, &width, &height);
+
+  nsDOMClientRect* rect = new nsDOMClientRect(left, top, width, height);
+  NS_ENSURE_TRUE(rect, NS_ERROR_OUT_OF_MEMORY);
+
+  // Out param is an owned reference, see GetClassList above.
+  *aReturn = rect;
+  NS_ADDREF(*aReturn);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsGenericElement::GetClientRects(nsIDOMClientRectList** aReturn)
+{
+  NS_ENSURE_ARG_POINTER(aReturn);
+  *aReturn = nsnull;
+
+  nsDOMClientRectList* list = new nsDOMClientRectList();
+  NS_ENSURE_TRUE(list, NS_ERROR_OUT_OF_MEMORY);
+
+  // One rectangle per box: this engine keeps a single frame for our purposes
+  // here, so block content reports its border box and inline content the line
+  // box of its primary frame (the union of all line boxes is not available
+  // without the nsLayoutUtils helpers Gecko 1.9 added for this).
+  nsIFrame* frame = RZGetPrimaryFrameFor(this);
+  if (frame) {
+    float left, top, width, height;
+    RZFrameRectInViewport(frame, &left, &top, &width, &height);
+    list->Append(left, top, width, height);
+  }
+
+  *aReturn = list;
+  NS_ADDREF(*aReturn);
   return NS_OK;
 }
 

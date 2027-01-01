@@ -100,7 +100,8 @@ CPPSRCS		= \
 		nsDOMAttributeMap.cpp \
 		nsDOMDocumentType.cpp \
 		nsDOMLists.cpp \
-	nsDOMTokenList.cpp \
+		nsDOMTokenList.cpp \
+		nsDOMClientRect.cpp \
 	nsDOMStringMap.cpp \
 		nsDOMParser.cpp \
 		nsDOMSerializer.cpp \

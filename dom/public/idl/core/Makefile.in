@@ -70,6 +70,8 @@ XPIDLSRCS =                                     \
 	nsIDOM3Document.idl			\
 	nsIDOM3Node.idl				\
 	nsIDOMChildNode.idl			\
+	nsIDOMClientRect.idl			\
+	nsIDOMClientRectList.idl		\
 	nsIDOMDOMStringList.idl			\
 	nsIDOMDOMStringMap.idl			\
 	nsIDOMDOMTokenList.idl			\

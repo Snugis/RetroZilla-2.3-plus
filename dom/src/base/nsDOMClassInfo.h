@@ -1486,6 +1486,32 @@ public:
 };
 
 
+// ClientRectList helper (element.getClientRects())
+
+class nsClientRectListSH : public nsArraySH
+{
+protected:
+  nsClientRectListSH(nsDOMClassInfoData* aData) : nsArraySH(aData)
+  {
+  }
+
+  virtual ~nsClientRectListSH()
+  {
+  }
+
+  // Override nsArraySH::GetItemAt() since our list isn't a
+  // nsIDOMNodeList
+  virtual nsresult GetItemAt(nsISupports *aNative, PRUint32 aIndex,
+                             nsISupports **aResult);
+
+public:
+  static nsIClassInfo *doCreate(nsDOMClassInfoData* aData)
+  {
+    return new nsClientRectListSH(aData);
+  }
+};
+
+
 #ifdef MOZ_XUL
 // TreeColumns helper
 

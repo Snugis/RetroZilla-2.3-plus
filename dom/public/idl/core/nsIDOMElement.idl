@@ -41,6 +41,8 @@
 
 interface nsIDOMDOMTokenList;
 interface nsIDOMDOMStringMap;
+interface nsIDOMClientRect;
+interface nsIDOMClientRectList;
 
 /**
  * The nsIDOMElement interface represents an element in an HTML or 
@@ -132,4 +134,11 @@ interface nsIDOMElement : nsIDOMNode
   // (the named properties are provided by nsDOMStringMapSH).
   readonly attribute nsIDOMDOMStringMap dataset;
 
+  // The element's border box in viewport coordinates, in CSS pixels (Gecko 1.9
+  // API; jQuery's .offset() uses it).  An element without a frame (display:
+  // none, or not in the document) gets a zero sized rectangle.
+  nsIDOMClientRect     getBoundingClientRect();
+
+  // One rectangle per line box for inline content, the border box otherwise.
+  nsIDOMClientRectList getClientRects();
 };
