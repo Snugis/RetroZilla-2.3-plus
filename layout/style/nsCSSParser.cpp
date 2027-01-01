@@ -774,6 +774,9 @@ protected:
   // aliases, see nsCSSProps.cpp)
   PRBool ParseFlex(nsresult& aErrorCode);
   PRBool ParseOrder(nsresult& aErrorCode);
+  // "flex-wrap" (aFlow false) or "flex-flow"
+  PRBool ParseFlexWrap(nsresult& aErrorCode, PRBool aFlow);
+  PRPackedBool mSawColumn;     // in the declaration block being parsed
   // CSS3 calc(): the "calc(" token has already been consumed.
   PRBool ParseCalc(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseCalcValue(nsresult& aErrorCode, RZCalcValue& aResult);
@@ -1019,6 +1022,8 @@ CSSParserImpl::CSSParserImpl()
     , mScannerInited(PR_FALSE)
 #endif
 {
+  mSawMaskImage = PR_FALSE;
+  mSawColumn = PR_FALSE;
 }
 
 NS_IMPL_ISUPPORTS2(CSSParserImpl, nsICSSParser, nsICSSParser_MOZILLA_1_8_BRANCH)
@@ -3607,6 +3612,7 @@ CSSParserImpl::ParseDeclarationBlock(nsresult& aErrorCode,
   mData.AssertInitialState();
   if (declaration) {
     mSawMaskImage = PR_FALSE;
+    mSawColumn = PR_FALSE;
     for (;;) {
       PRBool changed;
       if (!ParseDeclaration(aErrorCode, declaration, aCheckForBraces,
@@ -4059,7 +4065,14 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
   nsCSSProperty propID = nsCSSProps::LookupProperty(propertyName);
   // The CSS flexbox shorthands "flex" and "order" are not plain aliases of a
   // XUL box property: they parse their own value (see ParseFlex/ParseOrder).
-  PRInt32 flexHook = 0;  // 1 = flex, 2 = order
+  PRInt32 flexHook = 0;  // 1 = flex, 2 = order, 3 = flex-wrap, 4 = flex-flow
+  if (propertyName.Equals(NS_LITERAL_STRING("flex-direction"),
+                          nsCaseInsensitiveStringComparator()) &&
+      GetToken(aErrorCode, PR_TRUE)) {
+    mSawColumn = eCSSToken_Ident == mToken.mType &&
+                 StringBeginsWith(mToken.mIdent, NS_LITERAL_STRING("column"));
+    UngetToken();
+  }
   if (eCSSProperty_UNKNOWN == propID) {
     if (propertyName.Equals(NS_LITERAL_STRING("flex"),
                             nsCaseInsensitiveStringComparator())) {
@@ -4070,6 +4083,16 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
                                  nsCaseInsensitiveStringComparator())) {
       propID = eCSSProperty_box_ordinal_group;
       flexHook = 2;
+    }
+    else if (propertyName.Equals(NS_LITERAL_STRING("flex-wrap"),
+                                 nsCaseInsensitiveStringComparator())) {
+      propID = eCSSProperty_box_orient;
+      flexHook = 3;
+    }
+    else if (propertyName.Equals(NS_LITERAL_STRING("flex-flow"),
+                                 nsCaseInsensitiveStringComparator())) {
+      propID = eCSSProperty_box_orient;
+      flexHook = 4;
     }
   }
   if (eCSSProperty_UNKNOWN == propID) { // unknown property
@@ -4087,6 +4110,9 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
   }
   else if (2 == flexHook) {
     parsed = ParseOrder(aErrorCode);
+  }
+  else if (3 == flexHook || 4 == flexHook) {
+    parsed = ParseFlexWrap(aErrorCode, 4 == flexHook);
   }
   else {
     parsed = ParseProperty(aErrorCode, propID);
@@ -6727,6 +6753,36 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
     grow = NS_STYLE_BOX_FLEX_ZERO_BASIS + weight;
   }
   AppendValue(eCSSProperty_box_flex, nsCSSValue(grow, eCSSUnit_Number));
+  return PR_TRUE;
+}
+
+// Only wrapping rows are kept: the declaration is dropped for "nowrap" (the
+// default) and for columns, which leaves the box orientation alone.
+PRBool CSSParserImpl::ParseFlexWrap(nsresult& aErrorCode, PRBool aFlow)
+{
+  PRBool wrap = PR_FALSE;
+  PRBool column = mSawColumn;
+  for (PRInt32 i = 0; i < (aFlow ? 2 : 1); ++i) {
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      break;
+    }
+    if (eCSSToken_Ident != mToken.mType) {
+      UngetToken();
+      break;
+    }
+    if (mToken.mIdent.LowerCaseEqualsLiteral("wrap") ||
+        mToken.mIdent.LowerCaseEqualsLiteral("wrap-reverse")) {
+      wrap = PR_TRUE;
+    }
+    else if (StringBeginsWith(mToken.mIdent, NS_LITERAL_STRING("column"))) {
+      column = PR_TRUE;
+    }
+  }
+  if (!wrap || column || !ExpectEndProperty(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+  AppendValue(eCSSProperty_box_orient,
+              nsCSSValue(NS_STYLE_BOX_ORIENT_WRAP, eCSSUnit_Enumerated));
   return PR_TRUE;
 }
 

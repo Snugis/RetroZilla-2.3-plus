@@ -124,6 +124,8 @@
 
 #define NS_STYLE_BOX_ORIENT_HORIZONTAL 0
 #define NS_STYLE_BOX_ORIENT_VERTICAL   1
+// "flex-wrap: wrap" on a row; horizontal for everything but HTML flex layout
+#define NS_STYLE_BOX_ORIENT_WRAP       2
 
 // Azimuth - See nsStyleAural
 #define NS_STYLE_AZIMUTH_LEFT_SIDE        0x00

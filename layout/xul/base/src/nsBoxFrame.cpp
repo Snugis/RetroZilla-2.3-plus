@@ -571,7 +571,8 @@ nsBoxFrame::GetInitialOrientation(PRBool& aIsHorizontal)
 
   // Check the style system first.
   const nsStyleXUL* boxInfo = GetStyleXUL();
-  if (boxInfo->mBoxOrient == NS_STYLE_BOX_ORIENT_HORIZONTAL)
+  if (boxInfo->mBoxOrient == NS_STYLE_BOX_ORIENT_HORIZONTAL ||
+      boxInfo->mBoxOrient == NS_STYLE_BOX_ORIENT_WRAP)
     aIsHorizontal = PR_TRUE;
   else 
     aIsHorizontal = PR_FALSE;

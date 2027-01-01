@@ -56,6 +56,8 @@
 #include "nsBoxFrame.h"
 #include "nsHTMLAtoms.h"
 #include "nsXULAtoms.h"
+#include "nsStyleConsts.h"
+#include "nsStyleContext.h"
 #include "nsBoxFrame.h"
 
 nsIBoxLayout* nsSprocketLayout::gInstance = nsnull;
@@ -87,6 +89,251 @@ nsSprocketLayout::Shutdown()
 
 nsSprocketLayout::nsSprocketLayout()
 {
+}
+
+//----------------------------------------------------------------------
+// CSS "flex-wrap: wrap" for HTML flex containers.  The sprocket algorithm
+// handles a single row, so wrapping containers are laid out here: items are
+// broken into rows by their flex-basis (or preferred width), every row shares
+// its free space by flex-grow, and the container grows to hold the rows.
+// Not supported: flex-shrink below the basis, pixel flex-basis, align-content
+// and wrap-reverse.
+
+static PRBool
+RZIsWrappingBox(nsIBox* aBox)
+{
+  nsIContent* content = aBox->GetContent();
+  return content && content->IsContentOfType(nsIContent::eHTML) &&
+         aBox->GetStyleXUL()->mBoxOrient == NS_STYLE_BOX_ORIENT_WRAP;
+}
+
+struct RZWrapItem {
+  nsIBox*  box;
+  nsMargin margin;
+  nscoord  basis;
+  nscoord  width;
+  nscoord  height;     // preferred, then as laid out
+  nscoord  flex;
+};
+
+static void
+RZPlaceChild(nsBoxLayoutState& aState, nsIBox* aChild, const nsRect& aRect)
+{
+  PRBool dirty = PR_FALSE;
+  PRBool dirtyChildren = PR_FALSE;
+  aChild->IsDirty(dirty);
+  aChild->HasDirtyChildren(dirtyChildren);
+
+  nsRect oldRect(aChild->GetRect());
+  aChild->SetBounds(aState, aRect);
+  if (dirty || dirtyChildren ||
+      aState.LayoutReason() == nsBoxLayoutState::Initial ||
+      oldRect.width != aRect.width || oldRect.height != aRect.height)
+    aChild->Layout(aState);
+}
+
+// The preferred size (aMinimum false) or minimum size of a wrapping box.
+static void
+RZGetWrapSize(nsIBox* aBox, nsBoxLayoutState& aState, PRBool aMinimum,
+              nsSize& aSize)
+{
+  aSize.width = 0;
+  aSize.height = 0;
+
+  nsIBox* child = nsnull;
+  aBox->GetChildBox(&child);
+  while (child) {
+    PRBool collapsed = PR_FALSE;
+    child->IsCollapsed(aState, collapsed);
+    if (!collapsed) {
+      nsSize pref(0,0);
+      child->GetPrefSize(aState, pref);
+      if (aMinimum) {
+        // No narrower than the widest item, which can be alone in its row.
+        nsSize min(0,0);
+        child->GetMinSize(aState, min);
+        nsSize size(PR_MIN(min.width, pref.width), 0);
+        nsBox::AddMargin(child, size);
+        aSize.width = PR_MAX(aSize.width, size.width);
+      } else {
+        // As wide as one row of everything, and at least one row tall.
+        nsBox::AddMargin(child, pref);
+        aSize.width += pref.width;
+        aSize.height = PR_MAX(aSize.height, pref.height);
+      }
+    }
+    child->GetNextBox(&child);
+  }
+
+  nsMargin borderPadding(0,0,0,0);
+  nsMargin inset(0,0,0,0);
+  aBox->GetBorderAndPadding(borderPadding);
+  aBox->GetInset(inset);
+  aSize.width += borderPadding.left + borderPadding.right +
+                 inset.left + inset.right;
+  aSize.height += borderPadding.top + borderPadding.bottom +
+                  inset.top + inset.bottom;
+}
+
+static nsresult
+RZLayoutWrap(nsIBox* aBox, nsBoxLayoutState& aState)
+{
+  nsRect client;
+  aBox->GetClientRect(client);
+
+  PRInt32 count = 0;
+  nsIBox* child = nsnull;
+  aBox->GetChildBox(&child);
+  while (child) {
+    ++count;
+    child->GetNextBox(&child);
+  }
+  if (!count)
+    return NS_OK;
+
+  RZWrapItem* items = new RZWrapItem[count];
+  if (!items)
+    return NS_ERROR_OUT_OF_MEMORY;
+
+  PRInt32 n = 0;
+  aBox->GetChildBox(&child);
+  while (child) {
+    PRBool collapsed = PR_FALSE;
+    child->IsCollapsed(aState, collapsed);
+    if (collapsed) {
+      RZPlaceChild(aState, child, nsRect(0,0,0,0));
+    } else {
+      RZWrapItem& item = items[n++];
+      item.box = child;
+
+      nsSize pref(0,0), min(0,0), max(0,0);
+      child->GetPrefSize(aState, pref);
+      child->GetMinSize(aState, min);
+      child->GetMaxSize(aState, max);
+      nsBox::BoundsCheck(min, pref, max);
+
+      item.margin = nsMargin(0,0,0,0);
+      child->GetMargin(item.margin);
+      item.height = pref.height;
+      item.flex = 0;
+      child->GetFlex(aState, item.flex);
+
+      item.basis = pref.width;
+      float boxFlex = child->GetStyleXUL()->mBoxFlex;
+      if (boxFlex >= NS_STYLE_BOX_FLEX_ZERO_BASIS) {
+        // percentage flex-basis, encoded as its value (see ParseFlex)
+        item.basis = NSToCoordRound((boxFlex - NS_STYLE_BOX_FLEX_ZERO_BASIS) /
+                                    100.0f * client.width);
+        item.basis = PR_MAX(item.basis, min.width);
+      }
+      item.basis = PR_MIN(item.basis,
+                          client.width - item.margin.left - item.margin.right);
+      item.basis = PR_MAX(item.basis, 0);
+    }
+    child->GetNextBox(&child);
+  }
+
+  const nsStyleXUL* style = aBox->GetStyleXUL();
+  nscoord y = client.y;
+
+  PRInt32 first = 0;
+  while (first < n) {
+    // Take items while they fit; a row has at least one.
+    nscoord used = 0;
+    PRInt32 totalFlex = 0;
+    PRInt32 end = first;
+    while (end < n) {
+      nscoord outer = items[end].basis + items[end].margin.left +
+                      items[end].margin.right;
+      // a twip of slack per item for rounded percentages
+      if (end > first && used + outer > client.width + (end - first))
+        break;
+      used += outer;
+      totalFlex += items[end].flex;
+      ++end;
+    }
+
+    nscoord spare = PR_MAX(client.width - used, 0);
+    nscoord x = client.x;
+    nscoord gap = 0;
+    if (!totalFlex) {
+      if (style->mBoxPack == NS_STYLE_BOX_PACK_CENTER)
+        x += spare / 2;
+      else if (style->mBoxPack == NS_STYLE_BOX_PACK_END)
+        x += spare;
+      else if (style->mBoxPack == NS_STYLE_BOX_PACK_JUSTIFY && end - first > 1)
+        gap = spare / (end - first - 1);
+    }
+
+    // Widths, then lay the items out to learn their heights.
+    nscoord rowHeight = 0;
+    nscoord left = x;
+    PRInt32 flexLeft = totalFlex;
+    nscoord spareLeft = spare;
+    PRInt32 i;
+    for (i = first; i < end; ++i) {
+      RZWrapItem& item = items[i];
+      item.width = item.basis;
+      if (item.flex > 0 && flexLeft > 0) {
+        nscoord share =
+          NSToCoordRound(float(spareLeft) * item.flex / flexLeft);
+        item.width += share;
+        spareLeft -= share;
+        flexLeft -= item.flex;
+      }
+      RZPlaceChild(aState, item.box,
+                   nsRect(left + item.margin.left, y + item.margin.top,
+                          item.width, item.height));
+      item.height = item.box->GetRect().height;
+      rowHeight = PR_MAX(rowHeight, item.height + item.margin.top +
+                                    item.margin.bottom);
+      left += item.margin.left + item.width + item.margin.right + gap;
+    }
+
+    // Cross axis: stretch or align within the row.
+    left = x;
+    for (i = first; i < end; ++i) {
+      RZWrapItem& item = items[i];
+      nscoord room = rowHeight - item.margin.top - item.margin.bottom;
+      nsRect rect(left + item.margin.left, y + item.margin.top,
+                  item.width, item.height);
+      if (style->mBoxAlign == NS_STYLE_BOX_ALIGN_STRETCH) {
+        if (item.box->GetStylePosition()->mHeight.GetUnit() !=
+            eStyleUnit_Coord && room > item.height) {
+          rect.height = room;
+          RZPlaceChild(aState, item.box, rect);
+        }
+      } else if (style->mBoxAlign == NS_STYLE_BOX_ALIGN_CENTER) {
+        rect.y += (room - item.height) / 2;
+      } else if (style->mBoxAlign == NS_STYLE_BOX_ALIGN_END) {
+        rect.y += room - item.height;
+      }
+      // Position it; a block may have returned to its content height.
+      item.box->SetBounds(aState, rect);
+      left += item.margin.left + item.width + item.margin.right + gap;
+    }
+
+    y += rowHeight;
+    first = end;
+  }
+
+  delete [] items;
+
+  // Grow to hold the rows, unless the author fixed the height.
+  nsMargin borderPadding(0,0,0,0);
+  nsMargin inset(0,0,0,0);
+  aBox->GetBorderAndPadding(borderPadding);
+  aBox->GetInset(inset);
+  nscoord needed = y - client.y + borderPadding.top + borderPadding.bottom +
+                   inset.top + inset.bottom;
+  nsRect bounds(aBox->GetRect());
+  if (needed > bounds.height &&
+      aBox->GetStylePosition()->mHeight.GetUnit() != eStyleUnit_Coord) {
+    bounds.height = needed;
+    aBox->SetBounds(aState, bounds);
+  }
+  aBox->Redraw(aState);
+  return NS_OK;
 }
 
 PRBool 
@@ -222,6 +469,9 @@ nsSprocketLayout::Layout(nsIBox* aBox, nsBoxLayoutState& aState)
     }
     return NS_OK;
   }
+
+  if (RZIsWrappingBox(aBox))
+    return RZLayoutWrap(aBox, aState);
 
   aState.PushStackMemory();
 
@@ -1342,6 +1592,11 @@ nsSprocketLayout::ComputeChildSizes(nsIBox* aBox,
 NS_IMETHODIMP
 nsSprocketLayout::GetPrefSize(nsIBox* aBox, nsBoxLayoutState& aState, nsSize& aSize)
 {
+   if (RZIsWrappingBox(aBox)) {
+     RZGetWrapSize(aBox, aState, PR_FALSE, aSize);
+     return NS_OK;
+   }
+
    PRBool isHorizontal = IsHorizontal(aBox);
 
    nscoord biggestPref = 0;
@@ -1407,6 +1662,11 @@ nsSprocketLayout::GetPrefSize(nsIBox* aBox, nsBoxLayoutState& aState, nsSize& aS
 NS_IMETHODIMP
 nsSprocketLayout::GetMinSize(nsIBox* aBox, nsBoxLayoutState& aState, nsSize& aSize)
 {
+   if (RZIsWrappingBox(aBox)) {
+     RZGetWrapSize(aBox, aState, PR_TRUE, aSize);
+     return NS_OK;
+   }
+
    PRBool isHorizontal = IsHorizontal(aBox);
 
    nscoord biggestMin = 0;
