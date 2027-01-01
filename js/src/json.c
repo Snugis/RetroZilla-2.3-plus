@@ -42,6 +42,27 @@
 /* ------------------------------------------------------------------ */
 /* Growable UTF-16 buffer, used both while parsing and stringifying.   */
 
+/*
+ * parse and stringify recurse once per nesting level on the C stack, so the
+ * depth has to be bounded: without a limit, input such as 30000 '[' in a row
+ * overflows the stack and kills the process.  Embedders need not set
+ * cx->stackLimit, so JS_CHECK_STACK_SIZE alone is not enough.
+ */
+#define JSON_MAX_DEPTH 3000
+
+static JSBool
+json_check_depth(JSContext *cx, size_t depth)
+{
+    int stackDummy;
+
+    if (depth >= JSON_MAX_DEPTH || !JS_CHECK_STACK_SIZE(cx, stackDummy)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_OVER_RECURSED);
+        return JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
 typedef struct JSONBuf {
     jschar *chars;
     size_t  length;
@@ -119,6 +140,7 @@ typedef struct JSONParser {
     const jschar *chars;
     size_t        length;
     size_t        index;
+    size_t        depth;        /* arrays and objects currently open */
 } JSONParser;
 
 static JSBool
@@ -406,9 +428,16 @@ json_parse_value(JSONParser *jp, jsval *vp)
     c = jp->chars[jp->index];
     switch (c) {
       case '{':
-        return json_parse_object(jp, vp);
-      case '[':
-        return json_parse_array(jp, vp);
+      case '[': {
+        JSBool ok;
+
+        if (!json_check_depth(jp->cx, jp->depth))
+            return JS_FALSE;
+        jp->depth++;
+        ok = (c == '{') ? json_parse_object(jp, vp) : json_parse_array(jp, vp);
+        jp->depth--;
+        return ok;
+      }
       case '"':
         return json_parse_string(jp, vp);
       case 't':
@@ -530,6 +559,7 @@ json_parse(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     jp.chars = JS_GetStringChars(text);
     jp.length = JS_GetStringLength(text);
     jp.index = 0;
+    jp.depth = 0;
 
     val[0] = JSVAL_VOID;
     JS_PUSH_TEMP_ROOT(cx, 1, val, &tvrVal);
@@ -1025,6 +1055,8 @@ json_str_prepared(JSONStringifier *jss, jsval v, size_t depth, JSBool *omitted)
         return jsonbuf_puts(cx, &jss->out, b ? "true" : "false");
     }
 
+    if (!json_check_depth(cx, depth))
+        return JS_FALSE;
     if (!json_stack_push(jss, obj))
         return JS_FALSE;
     if (JS_IsArrayObject(cx, obj))
