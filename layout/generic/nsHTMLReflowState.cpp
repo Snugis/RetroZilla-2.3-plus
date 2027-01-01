@@ -2483,6 +2483,13 @@ nsHTMLReflowState::ComputeMinMaxValues(nscoord aContainingBlockWidth,
   if (eStyleUnit_Null == maxWidthUnit) {
     // Specified value of 'none'
     mComputedMaxWidth = NS_UNCONSTRAINEDSIZE;  // no limit
+  } else if (eStyleUnit_Percent == maxWidthUnit &&
+             NS_UNCONSTRAINEDSIZE == aContainingBlockWidth &&
+             NS_FRAME_IS_REPLACED(mFrameType)) {
+    // The containing block is still being sized to its content (tables,
+    // floats), so there is nothing to take a percentage of.  Resolving it
+    // to 0 here shrank images to a few pixels.
+    mComputedMaxWidth = NS_UNCONSTRAINEDSIZE;
   } else {
     ComputeHorizontalValue(aContainingBlockWidth, maxWidthUnit,
                            mStylePosition->mMaxWidth, mComputedMaxWidth);

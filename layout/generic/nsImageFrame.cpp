@@ -1030,6 +1030,10 @@ nsImageFrame::Reflow(nsPresContext*          aPresContext,
 
   if (aMetrics.mComputeMEW) {
     aMetrics.SetMEWToActualWidth(aReflowState.mStylePosition->mWidth.GetUnit());
+    // A percentage max-width lets the image shrink with its container, so it
+    // must not hold a table column open at the intrinsic width.
+    if (eStyleUnit_Percent == aReflowState.mStylePosition->mMaxWidth.GetUnit())
+      aMetrics.mMaxElementWidth = 0;
   }
   
   if (aMetrics.mFlags & NS_REFLOW_CALC_MAX_WIDTH) {
