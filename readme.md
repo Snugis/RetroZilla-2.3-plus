@@ -6,13 +6,14 @@ ES5/ES6, DOM4/HTML5 and CSS3 web-platform APIs.
 **Download:** `RetroZilla-2.3-plus-win32.zip` (unpack, then run `retrozilla.exe`; no installer,
 the profile is created in `%APPDATA%\RetroZilla` on first start).
 
-SHA-256 of the zip: `61E2572E08A0DA321F86764640741F20ACC8E37821C5503DAE8871A1F9D81302`
+SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B8056D`
 
 ## What is in this build
 
 **JavaScript (SpiderMonkey 1.7)**
 
-* native `JSON` (`parse`/`stringify`, `toJSON`, replacer, reviver)
+* native `JSON` (`parse`/`stringify`, `toJSON`, replacer, reviver); nesting deeper than 3000
+  levels raises an error instead of crashing
 * `String.prototype.trim`, `Array.isArray`, `Object.keys`, `Function.prototype.bind`
 * `Object.defineProperty` / `defineProperties` / `create` / `getPrototypeOf` / `getOwnPropertyNames` /
   `getOwnPropertyDescriptor` / `preventExtensions` / `isExtensible` / `freeze` / `seal` / `assign`
@@ -89,14 +90,23 @@ SHA-256 of the zip: `61E2572E08A0DA321F86764640741F20ACC8E37821C5503DAE8871A1F9D
 * flexbox containers: `display: flex` / `inline-flex`, `flex-direction: row | column`,
   `flex` / `flex-grow`, `align-items`, `justify-content`, `order` (mapped onto
   `-moz-box-ordinal-group`, so `order: -1` sorts before the default group and three-column sites
-  like old-games.ru lay out side by side). A block child keeps an explicit `height` / `width`
-  even when its content sticks out of it. `flex-shrink`, `flex-basis`, `flex-wrap`,
-  `align-self` and the `*-reverse` directions are not supported
+  like old-games.ru lay out side by side). `flex-wrap` / `flex-flow` wrap row containers into
+  lines. A percentage `flex-basis` given in the `flex` shorthand with a positive grow factor
+  sizes columns. A block child keeps an explicit `height` / `width` even when its content sticks
+  out of it, and positioned or overflowing content no longer stretches it. `flex-shrink`, other
+  `flex-basis` forms, `align-self`, wrapping of columns and the `*-reverse` directions are not
+  supported; CSS grid is not supported
+* known problem: a `display: flex` block without a width that directly follows another flex
+  block can get zero width
+* a block that uses `mask-image` (not supported) does not paint its background colour, so icon
+  masks no longer show up as solid squares
+* a percentage `max-width` no longer shrinks images inside tables and floats to a few pixels
 * custom properties: `--name: value` declarations and `var(--name)` / `var(--name, fallback)` in
   any property value, in a `style` attribute and in a single declaration. `var()` is resolved
-  textually before the declaration is parsed, so a `calc()` in the value works too. An
-  unresolved `var()` drops the declaration (`var()` is not kept per element: the last definition
-  in a sheet wins)
+  textually before the declaration is parsed, so a `calc()` in the value works too. `var()` is not resolved
+  per element: one definition per sheet is used, taken from `:root` / `html` / `body` first,
+  then from a media query, then from the first other selector; dark colour scheme and print
+  blocks are ignored, and an unresolved `var()` drops the declaration
 * `calc()` for lengths: sums of lengths (`px`, `em`, `ex`, `in`, `cm`, `mm`, `pt`, `pc`, `rem`),
   `*` and `/` by a plain number and parenthesized sub-expressions, e.g.
   `width: calc(100px + 20px)`, `padding: calc(4px + 2px) calc(3px * 2)`,
@@ -113,6 +123,7 @@ SHA-256 of the zip: `61E2572E08A0DA321F86764640741F20ACC8E37821C5503DAE8871A1F9D
   XML well-formedness and HTML5 tree construction.
 * CSS3 Selectors Test (tools.css3.info/selectors-test): **41/41 selectors, 574/574 checks**
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
-  flexbox 22, window-shims-test 21, custom properties 18, calc 14, rem-test 12, selectors-api,
+  flexbox 22, flex-wrap 13,
+  flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8, calc 14, rem-test 12, selectors-api,
   dom-api, border-radius): all passing
 
