@@ -87,15 +87,28 @@
 // Gecko 1.8 parses a declaration once into nsCSSValue objects, so var()
 // cannot be resolved while computing style (that would need a per-element
 // variable map in the style system).  Instead the stylesheet text gets a
-// pre-pass: every "--name: value" declaration is collected (the last one
-// wins) and every "var(--name[, fallback])" is replaced by its value before
-// the real parse.  That covers the usual ":root { --x: ... }" pattern,
-// including shorthands, calc() and nested var(); what it does not handle is
-// a variable being redefined for a single subtree (".dark { --x: ... }").
+// pre-pass: the "--name: value" declarations of style rules are collected
+// and every "var(--name[, fallback])" is replaced by its value before the
+// real parse.  That covers the usual ":root { --x: ... }" pattern, including
+// shorthands, calc() and nested var(); what it does not handle is a variable
+// being redefined for a single subtree (".dark { --x: ... }").
+//
+// With a single value per name the choice between several definitions
+// matters, so each one gets a rank (see RZRuleRank): a definition for the
+// whole document beats one in a media query with conditions, which beats one
+// for a class or other selector.
+
+enum {
+  RZ_RANK_IGNORE = 0,  // does not apply here (dark colour scheme, print, ...)
+  RZ_RANK_SELECTOR,    // some element or state: the first definition wins
+  RZ_RANK_MEDIA,       // the whole document, depending on a media query
+  RZ_RANK_ROOT         // the whole document, unconditionally
+};
 
 struct RZCustomProp {
   nsString name;
   nsString value;
+  PRInt32 rank;
 };
 
 class RZCustomPropTable {
@@ -108,15 +121,23 @@ public:
     mProps.Clear();
   }
 
-  void Set(const nsAString& aName, const nsAString& aValue) {
+  void Set(const nsAString& aName, const nsAString& aValue, PRInt32 aRank) {
     RZCustomProp* prop = Find(aName);
     if (!prop) {
       prop = new RZCustomProp();
       if (!prop)
         return;
       prop->name = aName;
+      prop->rank = RZ_RANK_IGNORE;
       mProps.AppendElement(prop);
     }
+    // Later definitions replace earlier ones of the same rank, except for the
+    // selector rank, where what follows the first is usually a variant or a
+    // theme (".btn.primary", "html.night").
+    if (aRank < prop->rank ||
+        (aRank == prop->rank && aRank == RZ_RANK_SELECTOR))
+      return;
+    prop->rank = aRank;
     prop->value = aValue;
   }
 
@@ -204,12 +225,99 @@ static PRUint32 RZSkipString(const PRUnichar* aStr, PRUint32 aLen, PRUint32 aPos
   return aLen;
 }
 
-// Collect every "--name: value" declaration of a stylesheet's text.
+// Lower-case aText[aStart, aEnd) without comments, and without white space
+// if aKeepSpace is false.
+static void RZNormalize(const PRUnichar* aStr, PRUint32 aStart, PRUint32 aEnd,
+                        PRBool aKeepSpace, nsString& aOut)
+{
+  aOut.Truncate();
+  PRUint32 i = aStart;
+  while (i < aEnd) {
+    PRUnichar c = aStr[i];
+    if (c == '/' && i + 1 < aEnd && aStr[i + 1] == '*') {
+      i = RZSkipComment(aStr, aEnd, i);
+      continue;
+    }
+    if (c >= 'A' && c <= 'Z')
+      c = c - 'A' + 'a';
+    if (aKeepSpace || !RZIsSpace(c))
+      aOut.Append(c);
+    ++i;
+  }
+  RZTrim(aOut);
+}
+
+static PRBool RZContains(const nsString& aText, const char* aWhat)
+{
+  return aText.Find(aWhat) != kNotFound;
+}
+
+// Rank of the declarations inside a block, from the text before its "{" and
+// the rank of the enclosing block.
+static PRInt32 RZRuleRank(const PRUnichar* aStr, PRUint32 aStart,
+                          PRUint32 aEnd, PRInt32 aOuter)
+{
+  if (aOuter == RZ_RANK_IGNORE)
+    return RZ_RANK_IGNORE;
+
+  nsAutoString prelude;
+  RZNormalize(aStr, aStart, aEnd, PR_TRUE, prelude);
+  if (prelude.IsEmpty())
+    return aOuter;
+
+  if (prelude.First() == '@') {
+    nsAutoString query;
+    RZNormalize(aStr, aStart, aEnd, PR_FALSE, query);
+    if (StringBeginsWith(query, NS_LITERAL_STRING("@supports")))
+      return aOuter;
+    if (!StringBeginsWith(query, NS_LITERAL_STRING("@media")))
+      return RZ_RANK_IGNORE;  // @keyframes, @font-face, ...
+    // A query list is left alone: one of its parts may well apply.
+    if (query.FindChar(',') == kNotFound &&
+        (StringBeginsWith(query, NS_LITERAL_STRING("@mediaprint")) ||
+         StringBeginsWith(query, NS_LITERAL_STRING("@mediaonlyprint")) ||
+         (!RZContains(prelude, "not ") &&
+          (RZContains(query, "prefers-color-scheme:dark") ||
+           RZContains(query, "prefers-contrast:more") ||
+           RZContains(query, "prefers-reduced-motion:reduce") ||
+           RZContains(query, "forced-colors:active")))))
+      return RZ_RANK_IGNORE;
+    if (query.FindChar('(') != kNotFound)
+      return PR_MIN(aOuter, RZ_RANK_MEDIA);
+    return aOuter;
+  }
+
+  if (aOuter == RZ_RANK_SELECTOR)
+    return aOuter;
+
+  // Does any selector of the list address the whole document?
+  PRInt32 from = 0;
+  PRInt32 len = prelude.Length();
+  while (from <= len) {
+    PRInt32 comma = prelude.FindChar(',', from);
+    if (comma == kNotFound)
+      comma = len;
+    nsAutoString selector(Substring(prelude, from, comma - from));
+    RZTrim(selector);
+    if (selector.EqualsLiteral(":root") || selector.EqualsLiteral("html") ||
+        selector.EqualsLiteral("body") || selector.EqualsLiteral("*"))
+      return aOuter;
+    from = comma + 1;
+  }
+  return RZ_RANK_SELECTOR;
+}
+
+// Collect the "--name: value" declarations of a stylesheet's style rules.
 static void RZCollectCustomProps(const nsAString& aText)
 {
   nsPromiseFlatString text(aText);
   const PRUnichar* s = text.get();
   PRUint32 len = text.Length();
+  PRInt32 ranks[32];            // rank of each open block; [0] is the sheet
+  PRInt32 depth = 0;
+  ranks[0] = RZ_RANK_ROOT;
+  PRUint32 start = 0;           // start of the current rule or declaration
+  PRBool atStart = PR_TRUE;     // nothing but space and comments since then
   PRUint32 i = 0;
   while (i < len) {
     PRUnichar c = s[i];
@@ -219,22 +327,41 @@ static void RZCollectCustomProps(const nsAString& aText)
     }
     if (c == '"' || c == '\'') {
       i = RZSkipString(s, len, i);
+      atStart = PR_FALSE;
       continue;
     }
-    if (c == '-' && i + 1 < len && s[i + 1] == '-') {
+    if (c == '{') {
+      PRInt32 rank = RZRuleRank(s, start, i, ranks[PR_MIN(depth, 31)]);
+      ++depth;
+      if (depth < 32)
+        ranks[depth] = rank;
+    }
+    else if (c == '}') {
+      if (depth > 0)
+        --depth;
+    }
+    if (c == '{' || c == '}' || c == ';') {
+      start = ++i;
+      atStart = PR_TRUE;
+      continue;
+    }
+    // Only a "--" that begins a declaration inside a block names a property;
+    // ".btn--primary:hover" and the like do not.
+    if (atStart && depth > 0 && c == '-' && i + 1 < len && s[i + 1] == '-') {
       PRUint32 nameStart = i;
       i += 2;
       while (i < len && RZIsIdentChar(s[i]))
         ++i;
       nsAutoString name;
       name.Append(s + nameStart, i - nameStart);
+      atStart = PR_FALSE;
       PRUint32 j = i;
       while (j < len && RZIsSpace(s[j]))
         ++j;
       if (j < len && s[j] == ':') {
         ++j;
         PRUint32 valueStart = j;
-        PRInt32 depth = 0;
+        PRInt32 nesting = 0;
         while (j < len) {
           PRUnichar d = s[j];
           if (d == '/' && j + 1 < len && s[j + 1] == '*') {
@@ -246,31 +373,35 @@ static void RZCollectCustomProps(const nsAString& aText)
             continue;
           }
           if (d == '(' || d == '[' || d == '{') {
-            ++depth;
+            ++nesting;
           }
           else if (d == ')' || d == ']') {
-            if (depth > 0)
-              --depth;
+            if (nesting > 0)
+              --nesting;
           }
           else if (d == '}') {
-            if (depth == 0)
+            if (nesting == 0)
               break;
-            --depth;
+            --nesting;
           }
-          else if (d == ';' && depth == 0) {
+          else if (d == ';' && nesting == 0) {
             break;
           }
           ++j;
         }
-        nsAutoString value;
-        value.Append(s + valueStart, j - valueStart);
-        RZTrim(value);
-        gRZCustomProps.Set(name, value);
+        PRInt32 rank = ranks[PR_MIN(depth, 31)];
+        if (rank != RZ_RANK_IGNORE) {
+          nsAutoString value;
+          value.Append(s + valueStart, j - valueStart);
+          RZTrim(value);
+          gRZCustomProps.Set(name, value, rank);
+        }
         i = j;
-        continue;
       }
       continue;
     }
+    if (!RZIsSpace(c))
+      atStart = PR_FALSE;
     ++i;
   }
 }
