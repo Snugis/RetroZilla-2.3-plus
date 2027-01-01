@@ -1923,6 +1923,7 @@ nsCSSFrameConstructor::nsCSSFrameConstructor(nsIDocument *aDocument,
   , mCountersDirty(PR_FALSE)
   , mInitialContainingBlockIsAbsPosContainer(PR_FALSE)
   , mIsDestroyingFrameTree(PR_FALSE)
+  , mInRecreateFramesForContent(PR_FALSE)
 {
   if (!gGotXBLFormPrefs) {
     gGotXBLFormPrefs = PR_TRUE;
@@ -9321,8 +9322,13 @@ nsCSSFrameConstructor::ContentInserted(nsIContent*            aContainer,
 #endif
 
   /* The siblings of the new child may have lost or gained a structural
-     pseudo-class match (:first-child, :last-child, :nth-child(), ...). */
-  RestyleSiblingsOnChildChange(aContainer, aIndexInContainer);
+     pseudo-class match (:first-child, :last-child, :nth-child(), ...).  A
+     reinsert (ReinsertContent, i.e. the frames of existing content are rebuilt)
+     changed no DOM structure; restyling there only feeds the pseudo-element
+     frame reconstruction back into itself. */
+  if (!aInReinsertContent) {
+    RestyleSiblingsOnChildChange(aContainer, aIndexInContainer);
+  }
 
   nsresult rv = NS_OK;
 
@@ -9960,8 +9966,11 @@ nsCSSFrameConstructor::ContentRemoved(nsIContent*     aContainer,
 
   /* The child that took the removed child's place and the ones after it have
      new :nth-child() indices, and the previous sibling may have become the new
-     :last-child. */
-  RestyleSiblingsOnChildChange(aContainer, aIndexInContainer);
+     :last-child.  Not for a reinsert (see ContentInserted): the DOM did not
+     change, only the frames of existing content are rebuilt. */
+  if (!aInReinsertContent) {
+    RestyleSiblingsOnChildChange(aContainer, aIndexInContainer);
+  }
 
   nsFrameManager *frameManager = mPresShell->FrameManager();
   nsPresContext *presContext = mPresShell->GetPresContext();
@@ -10768,7 +10777,7 @@ void
 nsCSSFrameConstructor::RestyleSiblingsOnChildChange(nsIContent* aContainer,
                                                     PRInt32     aIndexInContainer)
 {
-  if (!aContainer) {
+  if (!aContainer || mInRecreateFramesForContent) {
     return;
   }
 
@@ -12230,6 +12239,14 @@ nsCSSFrameConstructor::RecreateFramesForContent(nsIContent* aContent)
 
     // Remove the frames associated with the content object on which
     // the attribute change occurred.
+    //
+    // This is not a DOM change, only a rebuild of existing frames, so no
+    // sibling restyle (see RestyleSiblingsOnChildChange): restyling here makes
+    // a pseudo-element frame that never gets created (e.g. an ::after of a
+    // table row) rebuild this very content forever.
+    PRBool wasRecreating = mInRecreateFramesForContent;
+    mInRecreateFramesForContent = PR_TRUE;
+
     rv = ContentRemoved(container, aContent, indexInContainer,
                         PR_FALSE);
 
@@ -12238,6 +12255,8 @@ nsCSSFrameConstructor::RecreateFramesForContent(nsIContent* aContent)
       rv = ContentInserted(container, parent, aContent,
                            indexInContainer, mTempFrameTreeState, PR_FALSE);
     }
+
+    mInRecreateFramesForContent = wasRecreating;
   } else {
     // The content is the root node, so just rebuild the world.
     ReconstructDocElementHierarchy();

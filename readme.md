@@ -76,7 +76,9 @@ SHA-256 of the zip: `CC518005B2248B38E25227CC3F57CE8097D9074C8AC3E339AD580ACEACD
   viewport changes (window resize or an iframe being resized from script). The document is
   restyled only when a query really changes its result: a viewport that differs by a pixel or two
   because a scrollbar came or went no longer restarts the restyle (that loop kept one core busy on
-  every page and made scrolling crawl)
+  every page and made scrolling crawl); and the sibling restyle for the structural pseudo-classes
+  (`:first-child`, `:nth-child()`, …) is skipped while the frames of existing content are rebuilt,
+  so a table cell whose child has an `::after` rule no longer rebuilds it forever
 * flexbox containers: `display: flex` / `inline-flex`, `flex-direction: row | column`,
   `flex` / `flex-grow`, `align-items`, `justify-content`, `order` (mapped onto
   `-moz-box-ordinal-group`, so `order: -1` sorts before the default group and three-column sites

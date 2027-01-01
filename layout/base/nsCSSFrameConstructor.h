@@ -1044,6 +1044,9 @@ private:
   PRPackedBool        mCountersDirty : 1;
   PRPackedBool        mInitialContainingBlockIsAbsPosContainer : 1;
   PRPackedBool        mIsDestroyingFrameTree : 1;
+  // Set while RecreateFramesForContent() removes and re-inserts the frames of
+  // existing content: the DOM did not change, so no sibling restyle.
+  PRPackedBool        mInRecreateFramesForContent : 1;
 
   nsCOMPtr<nsILayoutHistoryState> mTempFrameTreeState;
 
