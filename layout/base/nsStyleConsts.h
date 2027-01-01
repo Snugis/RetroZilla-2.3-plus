@@ -119,6 +119,9 @@
 #define NS_STYLE_BOX_DIRECTION_REVERSE   1
 
 // box-orient
+// added to -moz-box-flex for HTML flex items with a percentage flex-basis
+#define NS_STYLE_BOX_FLEX_ZERO_BASIS  1000000.0f
+
 #define NS_STYLE_BOX_ORIENT_HORIZONTAL 0
 #define NS_STYLE_BOX_ORIENT_VERTICAL   1
 

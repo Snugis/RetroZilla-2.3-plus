@@ -976,6 +976,19 @@ nsIBox::AddCSSPrefSize(nsBoxLayoutState& aState, nsIBox* aBox, nsSize& aSize)
         }
     }
 
+    // A percentage flex-basis: in a horizontal box the item starts from width
+    // 0 and gets its share by flex (see CSSParserImpl::ParseFlex).
+    if (content && content->IsContentOfType(nsIContent::eHTML) &&
+        aBox->GetStyleXUL()->mBoxFlex >= NS_STYLE_BOX_FLEX_ZERO_BASIS) {
+        nsIBox* parent = nsnull;
+        aBox->GetParentBox(&parent);
+        if (parent && parent->GetStyleXUL()->mBoxOrient ==
+                          NS_STYLE_BOX_ORIENT_HORIZONTAL) {
+            aSize.width = 0;
+            widthSet = PR_TRUE;
+        }
+    }
+
     return (widthSet && heightSet);
 }
 
@@ -1153,7 +1166,10 @@ nsIBox::AddCSSFlex(nsBoxLayoutState& aState, nsIBox* aBox, nscoord& aFlex)
           const nsStyleXUL* boxInfo = aBox->GetStyleXUL();
           if (boxInfo->mBoxFlex > 0.0f) {
             // The flex was defined in CSS.
-            aFlex = (nscoord)boxInfo->mBoxFlex;
+            float flex = boxInfo->mBoxFlex;
+            if (flex >= NS_STYLE_BOX_FLEX_ZERO_BASIS)
+              flex -= NS_STYLE_BOX_FLEX_ZERO_BASIS;
+            aFlex = (nscoord)flex;
             flexSet = PR_TRUE;
           }
         }

@@ -734,6 +734,7 @@ protected:
 
   PRBool ParseSelectorList(nsresult& aErrorCode, nsCSSSelectorList*& aListHead);
   PRBool ParseSelectorGroup(nsresult& aErrorCode, nsCSSSelectorList*& aListHead);
+  PRPackedBool mSawMaskImage;  // in the declaration block being parsed
   nsCSSDeclaration* ParseDeclarationBlock(nsresult& aErrorCode,
                                            PRBool aCheckForBraces);
   PRBool ParseDeclaration(nsresult& aErrorCode,
@@ -3605,6 +3606,7 @@ CSSParserImpl::ParseDeclarationBlock(nsresult& aErrorCode,
   nsCSSDeclaration* declaration = new nsCSSDeclaration();
   mData.AssertInitialState();
   if (declaration) {
+    mSawMaskImage = PR_FALSE;
     for (;;) {
       PRBool changed;
       if (!ParseDeclaration(aErrorCode, declaration, aCheckForBraces,
@@ -3621,6 +3623,10 @@ CSSParserImpl::ParseDeclarationBlock(nsresult& aErrorCode,
         // the next declaration.
       }
     }
+    // There is no masking here, so a background meant to show through a
+    // mask (icons: background-color + mask-image) would be a solid block.
+    if (mSawMaskImage)
+      mData.ClearProperty(eCSSProperty_background_color);
     declaration->CompressFrom(&mData);
   }
   return declaration;
@@ -4035,6 +4041,18 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
   if (propertyName.Length() > 2 && propertyName.get()[0] == '-' &&
       propertyName.get()[1] == '-') {
     return PR_FALSE;
+  }
+
+  if (propertyName.Equals(NS_LITERAL_STRING("mask-image"),
+                          nsCaseInsensitiveStringComparator()) ||
+      propertyName.Equals(NS_LITERAL_STRING("-webkit-mask-image"),
+                          nsCaseInsensitiveStringComparator())) {
+    if (GetToken(aErrorCode, PR_TRUE)) {
+      if (!(eCSSToken_Ident == mToken.mType &&
+            mToken.mIdent.LowerCaseEqualsLiteral("none")))
+        mSawMaskImage = PR_TRUE;
+      UngetToken();
+    }
   }
 
   // Map property name to it's ID and then parse the property
@@ -6634,6 +6652,7 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
   }
 
   float grow;
+  float basis = -1.0f;   // percentage flex-basis as a fraction, if given
   if (eCSSToken_Ident == mToken.mType) {
     nsCSSKeyword keyword = nsCSSKeywords::LookupKeyword(mToken.mIdent);
     if (eCSSKeyword_none == keyword) {
@@ -6658,14 +6677,16 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
            eCSSToken_Percentage == mToken.mType) {
     // a flex-basis on its own, e.g. "flex: 100px"
     grow = 1.0f;
+    if (eCSSToken_Percentage == mToken.mType)
+      basis = mToken.mNumber;
   }
   else {
     UngetToken();
     return PR_FALSE;
   }
 
-  // The rest of the value is flex-shrink and flex-basis, which the box layout
-  // does not have; parse and ignore them.
+  // The rest of the value is flex-shrink, which the box layout does not have,
+  // and flex-basis, of which only percentages are used (see below).
   for (;;) {
     if (!GetToken(aErrorCode, PR_TRUE)) {
       break;
@@ -6677,8 +6698,11 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
       }
       continue;
     }
-    if (eCSSToken_Dimension == mToken.mType ||
-        eCSSToken_Percentage == mToken.mType) {
+    if (eCSSToken_Percentage == mToken.mType) {
+      basis = mToken.mNumber;
+      continue;
+    }
+    if (eCSSToken_Dimension == mToken.mType) {
       continue;
     }
     if (eCSSToken_Ident == mToken.mType) {
@@ -6695,6 +6719,13 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
     return PR_FALSE;
   }
 
+  // "flex: 1 1 46%" next to "flex: 1 1 54%" splits the row 46:54.  A box
+  // does that when both items start from width 0 and have these flex values;
+  // the offset tells the box layout (nsBox.cpp) to do so.
+  if (grow > 0.0f && basis >= 0.0f) {
+    float weight = basis > 0.0f ? basis * 100.0f : grow;
+    grow = NS_STYLE_BOX_FLEX_ZERO_BASIS + weight;
+  }
   AppendValue(eCSSProperty_box_flex, nsCSSValue(grow, eCSSUnit_Number));
   return PR_TRUE;
 }
