@@ -73,7 +73,10 @@ SHA-256 of the zip: `3258C4E3B56B70F7C2886903396ACC39B28DABC3DC87DFEFC042075276E
   invalid-query rules (`@media (bogus), all` matches, `@media all and (bogus)` does not).
   Lengths in `px`, `em`, `ex`, `in`, `cm`, `mm`, `pt`, `pc`. They work in `@media` rules,
   `@import` and in the `media` attribute of `<style>` / `<link>`, and are re-evaluated when the
-  viewport changes (window resize or an iframe being resized from script)
+  viewport changes (window resize or an iframe being resized from script). The document is
+  restyled only when a query really changes its result: a viewport that differs by a pixel or two
+  because a scrollbar came or went no longer restarts the restyle (that loop kept one core busy on
+  every page and made scrolling crawl)
 * flexbox containers: `display: flex` / `inline-flex`, `flex-direction: row | column`,
   `flex` / `flex-grow`, `align-items`, `justify-content`, `order` (mapped onto
   `-moz-box-ordinal-group`, so `order: -1` sorts before the default group and three-column sites

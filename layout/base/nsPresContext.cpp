@@ -1349,14 +1349,36 @@ nsPresContext::SetVisibleArea(const nsRect& r)
 {
   PRBool sizeChanged = (r.width != mVisibleArea.width ||
                         r.height != mVisibleArea.height);
+  nsRect oldArea = mVisibleArea;
   mVisibleArea = r;
 
-  if (sizeChanged && mShell && nsMediaList::AnyFeatureQueries()) {
+  if (!sizeChanged || !mShell || !nsMediaList::AnyFeatureQueries()) {
+    return;
+  }
+
+  /*
+   * A restyle lays the document out again and the visible area often comes
+   * back a pixel or two wider or narrower (a scrollbar showing or hiding
+   * because the content got a bit taller).  Restyling for that difference
+   * would never end - every page sat at 100% CPU and scrolling felt dead - so
+   * only restyle when one of the media queries in use really evaluates
+   * differently for the new viewport.  The check itself is not reentrant, and
+   * it sets the visible area temporarily, so guard the whole thing.
+   */
+  static PRBool sInMediaRestyle = PR_FALSE;
+  if (sInMediaRestyle) {
+    return;
+  }
+  sInMediaRestyle = PR_TRUE;
+
+  if (nsMediaList::FeatureMatchChanged(this, oldArea)) {
     // The media query results are baked into the rule cascades, so they have
     // to be rebuilt before the document is restyled.
     mShell->StyleSet()->MediaFeatureValuesChanged();
     mShell->ReconstructStyleData();
   }
+
+  sInMediaRestyle = PR_FALSE;
 }
 
 #ifdef MOZ_REFLOW_PERF

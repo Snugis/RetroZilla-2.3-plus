@@ -44,6 +44,7 @@
 #include "nsCOMPtr.h"
 #include "nsTArray.h"
 #include "nsIAtom.h"
+#include "nsRect.h"
 class nsPresContext;
 class nsICSSStyleSheet;
 class nsCSSStyleSheet;
@@ -111,6 +112,15 @@ public:
   // (min-width: 300px); used to skip the restyle on viewport changes
   // otherwise.
   static PRBool AnyFeatureQueries() { return sListsWithFeatures > 0; }
+
+  /*
+   * PR_TRUE when a live media list with feature queries evaluates differently
+   * for aOldArea than for the current visible area of aPresContext.  The
+   * viewport can change by a pixel or two just because rebuilding the style
+   * data shows or hides a scrollbar; restyling for that would never end.
+   */
+  static PRBool FeatureMatchChanged(nsPresContext* aPresContext,
+                                    const nsRect& aOldArea);
 
 protected:
   ~nsMediaList();

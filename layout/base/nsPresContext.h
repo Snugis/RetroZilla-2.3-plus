@@ -358,6 +358,13 @@ public:
   void SetVisibleArea(const nsRect& r);
 
   /**
+   * Set the visible area without looking at the media queries.  Used by the
+   * media query check itself, which needs to evaluate a query for the
+   * previous viewport as well.
+   */
+  void SetVisibleAreaRaw(const nsRect& r) { mVisibleArea = r; }
+
+  /**
    * Return true if this presentation context is a paginated
    * context.
    */

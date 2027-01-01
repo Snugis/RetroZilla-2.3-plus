@@ -828,6 +828,13 @@ nsMediaList::nsMediaList()
 
 PRInt32 nsMediaList::sListsWithFeatures = 0;
 
+/*
+ * The live media lists that contain feature queries.  They are not
+ * refcounted; a list takes itself out when it is cleared or destroyed.  Used
+ * to compare the query results of the previous viewport with the current one.
+ */
+static nsVoidArray* sFeatureLists = nsnull;
+
 nsMediaList::~nsMediaList()
 {
   Clear();
@@ -1054,7 +1061,40 @@ nsMediaList::NoteFeatures(nsMediaQuery* aQuery)
   if (!mCountedFeatures && aQuery && aQuery->mExpressions.Length() != 0) {
     mCountedFeatures = PR_TRUE;
     ++sListsWithFeatures;
+    if (!sFeatureLists) {
+      sFeatureLists = new nsVoidArray();
+    }
+    if (sFeatureLists) {
+      sFeatureLists->AppendElement(this);
+    }
   }
+}
+
+PRBool
+nsMediaList::FeatureMatchChanged(nsPresContext* aPresContext,
+                                 const nsRect& aOldArea)
+{
+  if (!sFeatureLists || !aPresContext) {
+    return PR_FALSE;
+  }
+
+  nsRect currentArea = aPresContext->GetVisibleArea();
+  PRBool changed = PR_FALSE;
+
+  for (PRInt32 i = 0; i < sFeatureLists->Count(); ++i) {
+    nsMediaList* list = NS_STATIC_CAST(nsMediaList*, sFeatureLists->ElementAt(i));
+    PRBool newMatch = list->Matches(aPresContext);
+    // Evaluate the same list for the viewport we are coming from.  The raw
+    // setter does not look at the media queries again.
+    aPresContext->SetVisibleAreaRaw(aOldArea);
+    PRBool oldMatch = list->Matches(aPresContext);
+    aPresContext->SetVisibleAreaRaw(currentArea);
+    if (newMatch != oldMatch) {
+      changed = PR_TRUE;
+    }
+  }
+
+  return changed;
 }
 
 nsresult
@@ -1099,6 +1139,9 @@ nsMediaList::Clear()
   if (mCountedFeatures) {
     mCountedFeatures = PR_FALSE;
     --sListsWithFeatures;
+    if (sFeatureLists) {
+      sFeatureLists->RemoveElement(this);
+    }
   }
 }
 
