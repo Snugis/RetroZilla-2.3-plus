@@ -1252,7 +1252,21 @@ nsFrameManager::ReResolveStyleContext(nsPresContext    *aPresContext,
       }
     }
 
-    if (!(aMinChange & nsChangeHint_ReconstructFrame)) {
+    // Tables, row groups, rows and columns never get :before or :after frames
+    // here (see TableProcessChildren), so the checks below would find them
+    // "missing" on every restyle and rebuild the frames for nothing.
+    PRUint8 newDisplay = newContext->GetStyleDisplay()->mDisplay;
+    PRBool canHaveGenerated =
+      newDisplay != NS_STYLE_DISPLAY_TABLE &&
+      newDisplay != NS_STYLE_DISPLAY_INLINE_TABLE &&
+      newDisplay != NS_STYLE_DISPLAY_TABLE_ROW_GROUP &&
+      newDisplay != NS_STYLE_DISPLAY_TABLE_HEADER_GROUP &&
+      newDisplay != NS_STYLE_DISPLAY_TABLE_FOOTER_GROUP &&
+      newDisplay != NS_STYLE_DISPLAY_TABLE_ROW &&
+      newDisplay != NS_STYLE_DISPLAY_TABLE_COLUMN &&
+      newDisplay != NS_STYLE_DISPLAY_TABLE_COLUMN_GROUP;
+
+    if (!(aMinChange & nsChangeHint_ReconstructFrame) && canHaveGenerated) {
       // Make sure not to do this for pseudo-frames -- those can't have :before
       // or :after content.
       if (!pseudoTag && localContent &&
@@ -1277,7 +1291,7 @@ nsFrameManager::ReResolveStyleContext(nsPresContext    *aPresContext,
     }
 
     
-    if (!(aMinChange & nsChangeHint_ReconstructFrame)) {
+    if (!(aMinChange & nsChangeHint_ReconstructFrame) && canHaveGenerated) {
       // Make sure not to do this for pseudo-frames -- those can't have :before
       // or :after content.
       if (!pseudoTag && localContent &&
