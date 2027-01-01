@@ -5598,6 +5598,23 @@ nsFrame::BoxReflow(nsBoxLayoutState& aState,
               }
              }
          }
+         else if (rzIsHTML &&
+                  GetStylePosition()->mHeight.GetUnit() == eStyleUnit_Auto &&
+                  aDesiredSize.mOverflowArea.YMost() > aDesiredSize.height) {
+           // The box gave us the height our content has on one unwrapped
+           // line, so wrapped text does not fit.  Reflow with an intrinsic
+           // height to get the in-flow content height; positioned
+           // descendants do not count towards it.
+           nscoord boxHeight = aDesiredSize.height;
+           reflowState.mComputedHeight = NS_INTRINSICSIZE;
+           reflowState.reason = eReflowReason_Resize;
+           reflowState.path = nsnull;
+           DidReflow(aPresContext, &reflowState, NS_FRAME_REFLOW_FINISHED);
+           WillReflow(aPresContext);
+           Reflow(aPresContext, aDesiredSize, reflowState, aStatus);
+           if (aDesiredSize.height < boxHeight)
+             aDesiredSize.height = boxHeight;
+         }
        } else {
          metrics->mOverflow.width  = aDesiredSize.width;
          metrics->mOverflow.height = aDesiredSize.height;
