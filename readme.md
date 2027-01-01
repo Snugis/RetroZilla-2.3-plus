@@ -6,7 +6,7 @@ ES5/ES6, DOM4/HTML5 and CSS3 web-platform APIs.
 **Download:** `RetroZilla-2.3-plus-win32.zip` (unpack, then run `retrozilla.exe`; no installer,
 the profile is created in `%APPDATA%\RetroZilla` on first start).
 
-SHA-256 of the zip: `A27F0F81F5D848FA7B4869DB2971DF599E4B919B7DE59156E20F2A59D18EA855`
+SHA-256 of the zip: `61E2572E08A0DA321F86764640741F20ACC8E37821C5503DAE8871A1F9D81302`
 
 ## What is in this build
 
@@ -52,6 +52,13 @@ SHA-256 of the zip: `A27F0F81F5D848FA7B4869DB2971DF599E4B919B7DE59156E20F2A59D18
   valid XML Names (`0div`, `-div`, `.div`) and `NAMESPACE_ERR` for malformed qualified names
   (`:div`, `a:`)
 * `data:` URLs may contain whitespace in their base64 payload
+* `Element.getBoundingClientRect()` and `getClientRects()` (the Gecko 1.9 geometry API that
+  jQuery 1.9+ uses for `.offset()`; without it jQuery fell back to `pageYOffset`, so sticky
+  headers and virtual lists measured the scroll position instead of the element). The rectangle
+  is the border box of the element's primary frame in viewport coordinates, so it follows
+  scrolling (including the scroll offsets of `overflow: auto` / `scroll` ancestors); an element
+  without a frame (`display: none`) gives an all-zero rectangle. `getClientRects()` reports the
+  same single rectangle (an inline element does not get one rect per line box)
 
 **CSS**
 
