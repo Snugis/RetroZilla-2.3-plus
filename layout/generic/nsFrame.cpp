@@ -5560,20 +5560,19 @@ nsFrame::BoxReflow(nsBoxLayoutState& aState,
          metrics->mOverflow.width = aDesiredSize.mOverflowArea.XMost();
          metrics->mOverflow.height = aDesiredSize.mOverflowArea.YMost();
 
-         // A CSS height wins over the content: if the author gave this frame
-         // an explicit height, children that overflow (floats, oversized
-         // content) must not stretch it.  Block children of a flex container
-         // (.main, #pageHeader on old-games.ru) go through this box layout
-         // path, and without this check the box grew to its overflow area
-         // (the 98px page header became 210px tall).  XUL elements take their
-         // height from the |height| attribute, not from CSS, so they keep the
-         // old "include overflow" behaviour.
-         const nsStylePosition* rzPos = GetStylePosition();
-         PRBool rzFixedHeight =
-           rzPos && rzPos->mHeight.GetUnit() == eStyleUnit_Coord;
+         // In CSS, overflowing content never changes the size of a box.  HTML
+         // block children of a flex container go through this box layout
+         // path, and including the overflow area made them as tall as their
+         // floats, oversized content or hidden position:absolute menus (the
+         // Wikipedia header grew by hundreds of pixels).  Floats inside them
+         // are already counted in the height, because a box-wrapped block has
+         // its own space manager.  XUL elements keep "include overflow".
+         nsIContent* rzContent = GetContent();
+         PRBool rzIsHTML =
+           rzContent && rzContent->IsContentOfType(nsIContent::eHTML);
 
          // include the overflow size in our child's rect?
-         if (metrics->mIncludeOverflow && !rzFixedHeight) {
+         if (metrics->mIncludeOverflow && !rzIsHTML) {
              //printf("OutsideChildren width=%d, height=%d\n", aDesiredSize.mOverflowArea.width, aDesiredSize.mOverflowArea.height);
              aDesiredSize.width = aDesiredSize.mOverflowArea.XMost();
              if (aDesiredSize.width <= aWidth)
