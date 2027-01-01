@@ -179,6 +179,13 @@ public:
   PRBool    IsTimeUnit() const  
     { return PRBool((eCSSUnit_Seconds <= mUnit) && (mUnit <= eCSSUnit_Milliseconds)); }
 
+  // Units whose value is a refcounted nsCSSValue::Array.  eCSSUnit_Calc is
+  // numbered among the lengths, outside the eCSSUnit_Array range, so every
+  // place that owns, copies or compares arrays has to ask here.
+  static PRBool IsArrayUnit(nsCSSUnit aUnit)
+    { return PRBool((eCSSUnit_Array <= aUnit && aUnit <= eCSSUnit_Counters) ||
+                    aUnit == eCSSUnit_Calc); }
+
   PRInt32 GetIntValue() const
   {
     NS_ASSERTION(mUnit == eCSSUnit_Integer || mUnit == eCSSUnit_Enumerated,
@@ -224,8 +231,7 @@ public:
 
   Array* GetArrayValue() const
   {
-    NS_ASSERTION(eCSSUnit_Array <= mUnit && mUnit <= eCSSUnit_Counters,
-                 "not an array value");
+    NS_ASSERTION(IsArrayUnit(mUnit), "not an array value");
     return mValue.mArray;
   }
 
@@ -257,7 +263,7 @@ public:
     if ((eCSSUnit_String <= mUnit) && (mUnit <= eCSSUnit_Attr) &&
         (nsnull != mValue.mString)) {
       NS_Free(mValue.mString);
-    } else if (eCSSUnit_Array <= mUnit && mUnit <= eCSSUnit_Counters) {
+    } else if (IsArrayUnit(mUnit)) {
       mValue.mArray->Release();
     } else if (eCSSUnit_URL == mUnit) {
       mValue.mURL->Release();
