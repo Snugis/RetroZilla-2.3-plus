@@ -40,6 +40,11 @@
  *
  * ***** END LICENSE BLOCK ***** */
 #include "nsICSSParser.h"
+#include "nsCSSVars.h"
+#include "nsRuleWalker.h"
+#include "nsRuleNode.h"
+#include "nsIStyleRule.h"
+#include "nsInterfaceHashtable.h"
 #include "nsCSSProps.h"
 #include "nsCSSKeywords.h"
 #include "nsCSSScanner.h"
@@ -82,88 +87,8 @@
 #include "math.h"
 
 //----------------------------------------------------------------------
-// CSS custom properties ("--name: value") and var() references.
-//
-// Gecko 1.8 parses a declaration once into nsCSSValue objects, so var()
-// cannot be resolved while computing style (that would need a per-element
-// variable map in the style system).  Instead the stylesheet text gets a
-// pre-pass: the "--name: value" declarations of style rules are collected
-// and every "var(--name[, fallback])" is replaced by its value before the
-// real parse.  That covers the usual ":root { --x: ... }" pattern, including
-// shorthands, calc() and nested var(); what it does not handle is a variable
-// being redefined for a single subtree (".dark { --x: ... }").
-//
-// With a single value per name the choice between several definitions
-// matters, so each one gets a rank (see RZRuleRank): a definition for the
-// whole document beats one in a media query with conditions, which beats one
-// for a class or other selector.
-
-enum {
-  RZ_RANK_IGNORE = 0,  // does not apply here (dark colour scheme, print, ...)
-  RZ_RANK_SELECTOR,    // some element or state: the first definition wins
-  RZ_RANK_MEDIA,       // the whole document, depending on a media query
-  RZ_RANK_ROOT         // the whole document, unconditionally
-};
-
-struct RZCustomProp {
-  nsString name;
-  nsString value;
-  PRInt32 rank;
-};
-
-class RZCustomPropTable {
-public:
-  ~RZCustomPropTable() { Clear(); }
-
-  void Clear() {
-    for (PRInt32 i = 0; i < mProps.Count(); ++i)
-      delete NS_STATIC_CAST(RZCustomProp*, mProps.ElementAt(i));
-    mProps.Clear();
-  }
-
-  void Set(const nsAString& aName, const nsAString& aValue, PRInt32 aRank) {
-    RZCustomProp* prop = Find(aName);
-    if (!prop) {
-      prop = new RZCustomProp();
-      if (!prop)
-        return;
-      prop->name = aName;
-      prop->rank = RZ_RANK_IGNORE;
-      mProps.AppendElement(prop);
-    }
-    // Later definitions replace earlier ones of the same rank, except for the
-    // selector rank, where what follows the first is usually a variant or a
-    // theme (".btn.primary", "html.night").
-    if (aRank < prop->rank ||
-        (aRank == prop->rank && aRank == RZ_RANK_SELECTOR))
-      return;
-    prop->rank = aRank;
-    prop->value = aValue;
-  }
-
-  PRBool Get(const nsAString& aName, nsString& aValue) const {
-    RZCustomProp* prop = Find(aName);
-    if (!prop)
-      return PR_FALSE;
-    aValue = prop->value;
-    return PR_TRUE;
-  }
-
-private:
-  RZCustomProp* Find(const nsAString& aName) const {
-    for (PRInt32 i = 0; i < mProps.Count(); ++i) {
-      RZCustomProp* prop = NS_STATIC_CAST(RZCustomProp*, mProps.ElementAt(i));
-      if (prop->name.Equals(aName))
-        return prop;
-    }
-    return nsnull;
-  }
-
-  nsVoidArray mProps;
-};
-
-static RZCustomPropTable gRZCustomProps;
-static nsCString gRZCustomPropsHost;
+// CSS custom properties ("--name: value") and var() references: see
+// nsCSSVars.h.  First a few helpers for scanning CSS text.
 
 static PRBool RZIsIdentChar(PRUnichar aChar)
 {
@@ -247,169 +172,11 @@ static void RZNormalize(const PRUnichar* aStr, PRUint32 aStart, PRUint32 aEnd,
   RZTrim(aOut);
 }
 
-static PRBool RZContains(const nsString& aText, const char* aWhat)
-{
-  return aText.Find(aWhat) != kNotFound;
-}
-
-// Rank of the declarations inside a block, from the text before its "{" and
-// the rank of the enclosing block.
-static PRInt32 RZRuleRank(const PRUnichar* aStr, PRUint32 aStart,
-                          PRUint32 aEnd, PRInt32 aOuter)
-{
-  if (aOuter == RZ_RANK_IGNORE)
-    return RZ_RANK_IGNORE;
-
-  nsAutoString prelude;
-  RZNormalize(aStr, aStart, aEnd, PR_TRUE, prelude);
-  if (prelude.IsEmpty())
-    return aOuter;
-
-  if (prelude.First() == '@') {
-    nsAutoString query;
-    RZNormalize(aStr, aStart, aEnd, PR_FALSE, query);
-    if (StringBeginsWith(query, NS_LITERAL_STRING("@supports")))
-      return aOuter;
-    if (!StringBeginsWith(query, NS_LITERAL_STRING("@media")))
-      return RZ_RANK_IGNORE;  // @keyframes, @font-face, ...
-    // A query list is left alone: one of its parts may well apply.
-    if (query.FindChar(',') == kNotFound &&
-        (StringBeginsWith(query, NS_LITERAL_STRING("@mediaprint")) ||
-         StringBeginsWith(query, NS_LITERAL_STRING("@mediaonlyprint")) ||
-         (!RZContains(prelude, "not ") &&
-          (RZContains(query, "prefers-color-scheme:dark") ||
-           RZContains(query, "prefers-contrast:more") ||
-           RZContains(query, "prefers-reduced-motion:reduce") ||
-           RZContains(query, "forced-colors:active")))))
-      return RZ_RANK_IGNORE;
-    if (query.FindChar('(') != kNotFound)
-      return PR_MIN(aOuter, RZ_RANK_MEDIA);
-    return aOuter;
-  }
-
-  if (aOuter == RZ_RANK_SELECTOR)
-    return aOuter;
-
-  // Does any selector of the list address the whole document?
-  PRInt32 from = 0;
-  PRInt32 len = prelude.Length();
-  while (from <= len) {
-    PRInt32 comma = prelude.FindChar(',', from);
-    if (comma == kNotFound)
-      comma = len;
-    nsAutoString selector(Substring(prelude, from, comma - from));
-    RZTrim(selector);
-    if (selector.EqualsLiteral(":root") || selector.EqualsLiteral("html") ||
-        selector.EqualsLiteral("body") || selector.EqualsLiteral("*"))
-      return aOuter;
-    from = comma + 1;
-  }
-  return RZ_RANK_SELECTOR;
-}
-
-// Collect the "--name: value" declarations of a stylesheet's style rules.
-static void RZCollectCustomProps(const nsAString& aText)
-{
-  nsPromiseFlatString text(aText);
-  const PRUnichar* s = text.get();
-  PRUint32 len = text.Length();
-  PRInt32 ranks[32];            // rank of each open block; [0] is the sheet
-  PRInt32 depth = 0;
-  ranks[0] = RZ_RANK_ROOT;
-  PRUint32 start = 0;           // start of the current rule or declaration
-  PRBool atStart = PR_TRUE;     // nothing but space and comments since then
-  PRUint32 i = 0;
-  while (i < len) {
-    PRUnichar c = s[i];
-    if (c == '/' && i + 1 < len && s[i + 1] == '*') {
-      i = RZSkipComment(s, len, i);
-      continue;
-    }
-    if (c == '"' || c == '\'') {
-      i = RZSkipString(s, len, i);
-      atStart = PR_FALSE;
-      continue;
-    }
-    if (c == '{') {
-      PRInt32 rank = RZRuleRank(s, start, i, ranks[PR_MIN(depth, 31)]);
-      ++depth;
-      if (depth < 32)
-        ranks[depth] = rank;
-    }
-    else if (c == '}') {
-      if (depth > 0)
-        --depth;
-    }
-    if (c == '{' || c == '}' || c == ';') {
-      start = ++i;
-      atStart = PR_TRUE;
-      continue;
-    }
-    // Only a "--" that begins a declaration inside a block names a property;
-    // ".btn--primary:hover" and the like do not.
-    if (atStart && depth > 0 && c == '-' && i + 1 < len && s[i + 1] == '-') {
-      PRUint32 nameStart = i;
-      i += 2;
-      while (i < len && RZIsIdentChar(s[i]))
-        ++i;
-      nsAutoString name;
-      name.Append(s + nameStart, i - nameStart);
-      atStart = PR_FALSE;
-      PRUint32 j = i;
-      while (j < len && RZIsSpace(s[j]))
-        ++j;
-      if (j < len && s[j] == ':') {
-        ++j;
-        PRUint32 valueStart = j;
-        PRInt32 nesting = 0;
-        while (j < len) {
-          PRUnichar d = s[j];
-          if (d == '/' && j + 1 < len && s[j + 1] == '*') {
-            j = RZSkipComment(s, len, j);
-            continue;
-          }
-          if (d == '"' || d == '\'') {
-            j = RZSkipString(s, len, j);
-            continue;
-          }
-          if (d == '(' || d == '[' || d == '{') {
-            ++nesting;
-          }
-          else if (d == ')' || d == ']') {
-            if (nesting > 0)
-              --nesting;
-          }
-          else if (d == '}') {
-            if (nesting == 0)
-              break;
-            --nesting;
-          }
-          else if (d == ';' && nesting == 0) {
-            break;
-          }
-          ++j;
-        }
-        PRInt32 rank = ranks[PR_MIN(depth, 31)];
-        if (rank != RZ_RANK_IGNORE) {
-          nsAutoString value;
-          value.Append(s + valueStart, j - valueStart);
-          RZTrim(value);
-          gRZCustomProps.Set(name, value, rank);
-        }
-        i = j;
-      }
-      continue;
-    }
-    if (!RZIsSpace(c))
-      atStart = PR_FALSE;
-    ++i;
-  }
-}
-
 // Copy aText to aOut, replacing every var(--name[, fallback]) with the value
 // of the custom property (recursively, so a value may itself contain var()).
 // Comments and strings are copied untouched.
-static void RZSubstituteVars(const nsAString& aText, nsAString& aOut, PRInt32 aDepth)
+static void RZSubstituteVars(const nsAString& aText, nsAString& aOut,
+                             const RZVarMap* aVars, PRInt32 aDepth)
 {
   nsPromiseFlatString text(aText);
   const PRUnichar* s = text.get();
@@ -473,7 +240,7 @@ static void RZSubstituteVars(const nsAString& aText, nsAString& aOut, PRInt32 aD
       nsAutoString value;
       PRBool found = PR_FALSE;
       if (aDepth < 10 && !name.IsEmpty())
-        found = gRZCustomProps.Get(name, value);
+        found = aVars && aVars->Get(name, value);
       if (!found && comma && aDepth < 10) {
         value.Append(s + comma, j - comma);
         RZTrim(value);
@@ -481,7 +248,7 @@ static void RZSubstituteVars(const nsAString& aText, nsAString& aOut, PRInt32 aD
       }
       if (found) {
         nsAutoString substituted;
-        RZSubstituteVars(value, substituted, aDepth + 1);
+        RZSubstituteVars(value, substituted, aVars, aDepth + 1);
         aOut.Append(substituted);
       }
       else {
@@ -510,17 +277,6 @@ static PRBool RZHasVarReference(const nsAString& aText)
       return PR_TRUE;
   }
   return PR_FALSE;
-}
-
-// Substitute var() references in a piece of CSS text (a stylesheet, a style
-// attribute or a single declaration).
-static void RZSubstituteVarsInText(const nsAString& aIn, nsAutoString& aOut)
-{
-  if (!RZHasVarReference(aIn)) {
-    aOut = aIn;
-    return;
-  }
-  RZSubstituteVars(aIn, aOut, 0);
 }
 
 //----------------------------------------------------------------------
@@ -1118,6 +874,13 @@ protected:
                           PRBool aCheckForBraces,
                           PRBool aMustCallValueAppended,
                           PRBool* aChanged);
+  PRBool ParseVarDeclaration(nsresult& aErrorCode,
+                             nsCSSDeclaration* aDeclaration,
+                             const nsString& aName, const nsString& aRaw,
+                             PRBool aCheckForBraces, PRBool* aChanged);
+  PRBool AddVarDeclaration(nsCSSDeclaration* aDeclaration,
+                           const nsString& aName, const nsString& aValue,
+                           PRBool aImportant);
   // After a parse error parsing |aPropID|, clear the data in
   // |mTempData|.
   void ClearTempData(nsCSSProperty aPropID);
@@ -1158,6 +921,7 @@ protected:
                           nsCSSProperty aPropID, PRBool aIsImportant,
                           PRBool aMustCallValueAppended, PRBool* aChanged);
   PRPackedBool mSawColumn;     // in the declaration block being parsed
+  PRPackedBool mHasVarRefs;    // the text being parsed contains "var("
   // CSS3 calc(): the "calc(" token has already been consumed.
   PRBool ParseCalc(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseCalcValue(nsresult& aErrorCode, RZCalcValue& aResult);
@@ -1403,6 +1167,7 @@ CSSParserImpl::CSSParserImpl()
     , mScannerInited(PR_FALSE)
 #endif
 {
+  mHasVarRefs = PR_FALSE;
   mSawMaskImage = PR_FALSE;
   mSawColumn = PR_FALSE;
 }
@@ -1555,8 +1320,7 @@ CSSParserImpl::Parse(nsIUnicharInputStream* aInput,
   
   nsresult errorCode = NS_OK;
 
-  // RZ: read the whole sheet into a string first, so that the custom property
-  // ("--name: value") pre-pass can see all of it before the real parse.
+  // RZ: read the whole sheet into a string first, for the group rule pre-pass.
   nsAutoString sheetText;
   {
     PRUnichar chunk[4096];
@@ -1566,22 +1330,11 @@ CSSParserImpl::Parse(nsIUnicharInputStream* aInput,
       sheetText.Append(chunk, chunkLen);
     }
   }
-  if (aSheetURI) {
-    nsCAutoString host;
-    aSheetURI->GetHost(host);
-    if (!gRZCustomPropsHost.Equals(host)) {
-      // A different site: do not let its variables leak into this one.
-      gRZCustomProps.Clear();
-      gRZCustomPropsHost = host;
-    }
-  }
   nsAutoString sheetTextFlat;
   RZFlattenGroupRules(sheetText, aSheetURI, aBaseURI, sheetTextFlat);
-  RZCollectCustomProps(sheetTextFlat);
-  nsAutoString sheetTextExpanded;
-  RZSubstituteVarsInText(sheetTextFlat, sheetTextExpanded);
 
-  nsresult result = InitScanner(sheetTextExpanded, aSheetURI, aLineNumber, aBaseURI);
+  mHasVarRefs = RZHasVarReference(sheetTextFlat);
+  nsresult result = InitScanner(sheetTextFlat, aSheetURI, aLineNumber, aBaseURI);
   if (! NS_SUCCEEDED(result)) {
     return result;
   }
@@ -1652,11 +1405,10 @@ CSSParserImpl::ParseStyleAttribute(const nsAString& aAttributeValue,
 {
   NS_ASSERTION(nsnull != aBaseURL, "need base URL");
 
-  nsAutoString attributeValueExpanded;
-  RZSubstituteVarsInText(aAttributeValue, attributeValueExpanded);
+  mHasVarRefs = RZHasVarReference(aAttributeValue);
 
   nsresult rv =
-    InitScanner(attributeValueExpanded, aDocURL, 0, aBaseURL); // XXX line number
+    InitScanner(aAttributeValue, aDocURL, 0, aBaseURL); // XXX line number
   if (! NS_SUCCEEDED(rv)) {
     return rv;
   }
@@ -1710,10 +1462,9 @@ CSSParserImpl::ParseAndAppendDeclaration(const nsAString&  aBuffer,
 //  NS_ASSERTION(nsnull != aBaseURL, "need base URL");
   *aChanged = PR_FALSE;
 
-  nsAutoString bufferExpanded;
-  RZSubstituteVarsInText(aBuffer, bufferExpanded);
+  mHasVarRefs = RZHasVarReference(aBuffer);
 
-  nsresult rv = InitScanner(bufferExpanded, aSheetURL, 0, aBaseURL);
+  nsresult rv = InitScanner(aBuffer, aSheetURL, 0, aBaseURL);
   if (! NS_SUCCEEDED(rv)) {
     return rv;
   }
@@ -1763,10 +1514,9 @@ CSSParserImpl::ParseRule(const nsAString& aRule,
   NS_ASSERTION(nsnull != aBaseURL, "need base URL");
   NS_ENSURE_ARG_POINTER(aResult);
 
-  nsAutoString ruleExpanded;
-  RZSubstituteVarsInText(aRule, ruleExpanded);
+  mHasVarRefs = RZHasVarReference(aRule);
 
-  nsresult rv = InitScanner(ruleExpanded, aSheetURL, 0, aBaseURL);
+  nsresult rv = InitScanner(aRule, aSheetURL, 0, aBaseURL);
   if (NS_FAILED(rv)) {
     return rv;
   }
@@ -1864,10 +1614,9 @@ CSSParserImpl::ParseProperty(const nsCSSProperty aPropID,
   NS_ASSERTION(nsnull != aDeclaration, "Need declaration to parse into!");
   *aChanged = PR_FALSE;
 
-  nsAutoString propValueExpanded;
-  RZSubstituteVarsInText(aPropValue, propValueExpanded);
+  mHasVarRefs = RZHasVarReference(aPropValue);
 
-  nsresult rv = InitScanner(propValueExpanded, aSheetURL, 0, aBaseURL);
+  nsresult rv = InitScanner(aPropValue, aSheetURL, 0, aBaseURL);
   if (NS_FAILED(rv)) {
     return rv;
   }
@@ -1887,6 +1636,14 @@ CSSParserImpl::ParseProperty(const nsCSSProperty aPropID,
     return NS_OK;
   }
   
+  if (mHasVarRefs) {
+    NS_ConvertASCIItoUTF16 name(nsCSSProps::GetStringValue(aPropID));
+    *aChanged = AddVarDeclaration(aDeclaration, name, nsString(aPropValue),
+                                  PR_FALSE);
+    ReleaseScanner();
+    return NS_OK;
+  }
+
   mData.AssertInitialState();
   mTempData.AssertInitialState();
   aDeclaration->ExpandTo(&mData);
@@ -4114,8 +3871,13 @@ CSSParserImpl::ParseDeclarationBlock(nsresult& aErrorCode,
     }
     // There is no masking here, so a background meant to show through a
     // mask (icons: background-color + mask-image) would be a solid block.
-    if (mSawMaskImage)
+    if (mSawMaskImage) {
       mData.ClearProperty(eCSSProperty_background_color);
+      if (declaration->VarData()) {
+        declaration->VarData()->Override(eCSSProperty_background_color,
+                                         PR_TRUE);
+      }
+    }
     declaration->CompressFrom(&mData);
   }
   return declaration;
@@ -4523,15 +4285,6 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     return PR_FALSE;
   }
 
-  // Custom properties ("--name: value") are collected by the pre-pass at the
-  // top of this file (RZCollectCustomProps); they have no nsCSSValue
-  // representation, so the declaration itself is skipped here (returning
-  // false makes the caller skip the declaration, without reporting an error).
-  if (propertyName.Length() > 2 && propertyName.get()[0] == '-' &&
-      propertyName.get()[1] == '-') {
-    return PR_FALSE;
-  }
-
   if (propertyName.Equals(NS_LITERAL_STRING("mask-image"),
                           nsCaseInsensitiveStringComparator()) ||
       propertyName.Equals(NS_LITERAL_STRING("-webkit-mask-image"),
@@ -4541,6 +4294,18 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
             mToken.mIdent.LowerCaseEqualsLiteral("none")))
         mSawMaskImage = PR_TRUE;
       UngetToken();
+    }
+  }
+
+  // Custom properties and values using var() are kept as text and resolved
+  // per element (nsCSSVars.h).
+  PRBool custom = propertyName.Length() > 2 && propertyName.CharAt(0) == '-' &&
+                  propertyName.CharAt(1) == '-';
+  if (custom || mHasVarRefs) {
+    nsAutoString raw;
+    if (mScanner.ReadRawValue(aErrorCode, custom, raw)) {
+      return ParseVarDeclaration(aErrorCode, aDeclaration, propertyName, raw,
+                                 aCheckForBraces, aChanged);
     }
   }
 
@@ -4774,6 +4539,9 @@ CSSParserImpl::TransferTempData(nsCSSDeclaration* aDeclaration,
                                 PRBool aMustCallValueAppended,
                                 PRBool* aChanged)
 {
+  if (aDeclaration->VarData()) {
+    aDeclaration->VarData()->Override(aPropID, aIsImportant);
+  }
   if (nsCSSProps::IsShorthand(aPropID)) {
     CSSPROPS_FOR_SHORTHAND_SUBPROPERTIES(p, aPropID) {
       DoTransferTempData(aDeclaration, *p, aIsImportant,
@@ -7901,3 +7669,472 @@ PRBool CSSParserImpl::ParseMarker(nsresult& aErrorCode)
   return PR_FALSE;
 }
 #endif
+
+//----------------------------------------------------------------------
+// Custom properties and var(), per element: see nsCSSVars.h.
+
+static PRBool gRZVarsInUse = PR_FALSE;
+
+PRBool RZVarsInUse()
+{
+  return gRZVarsInUse;
+}
+
+// The property (or, for margin-inline and friends, the two properties) that
+// a declaration name sets.
+static PRBool RZNameToProps(const nsString& aName, nsCSSProperty& aProp,
+                            nsCSSProperty& aProp2)
+{
+  aProp2 = eCSSProperty_UNKNOWN;
+  aProp = nsCSSProps::LookupProperty(aName);
+  if (eCSSProperty_UNKNOWN != aProp)
+    return PR_TRUE;
+  if (aName.EqualsLiteral("flex"))
+    aProp = eCSSProperty_box_flex;
+  else if (aName.EqualsLiteral("order"))
+    aProp = eCSSProperty_box_ordinal_group;
+  else if (aName.EqualsLiteral("flex-wrap") ||
+           aName.EqualsLiteral("flex-flow"))
+    aProp = eCSSProperty_box_orient;
+  else if (aName.EqualsLiteral("margin-inline")) {
+    aProp = eCSSProperty_margin_left;
+    aProp2 = eCSSProperty_margin_right;
+  }
+  else if (aName.EqualsLiteral("margin-block")) {
+    aProp = eCSSProperty_margin_top;
+    aProp2 = eCSSProperty_margin_bottom;
+  }
+  else if (aName.EqualsLiteral("padding-inline")) {
+    aProp = eCSSProperty_padding_left;
+    aProp2 = eCSSProperty_padding_right;
+  }
+  else if (aName.EqualsLiteral("padding-block")) {
+    aProp = eCSSProperty_padding_top;
+    aProp2 = eCSSProperty_padding_bottom;
+  }
+  return eCSSProperty_UNKNOWN != aProp;
+}
+
+PRBool
+CSSParserImpl::AddVarDeclaration(nsCSSDeclaration* aDeclaration,
+                                 const nsString& aName, const nsString& aValue,
+                                 PRBool aImportant)
+{
+  nsAutoString name(aName);
+  nsCSSProperty prop = eCSSProperty_UNKNOWN, prop2 = eCSSProperty_UNKNOWN;
+  // custom property names are case sensitive, the others are not
+  if (name.Length() < 3 || name.CharAt(0) != '-' || name.CharAt(1) != '-') {
+    ToLowerCase(name);
+    if (!RZNameToProps(name, prop, prop2))
+      return PR_FALSE;
+  }
+  RZVarData* data = aDeclaration->EnsureVarData();
+  if (!data)
+    return PR_FALSE;
+  data->mSheetURI = mSheetURL;
+  data->mBaseURI = mBaseURL;
+  data->Set(name, aValue, prop, prop2, aImportant);
+  gRZVarsInUse = PR_TRUE;
+  return PR_TRUE;
+}
+
+// A custom property or a declaration using var(); aRaw is its value text,
+// already consumed.
+PRBool
+CSSParserImpl::ParseVarDeclaration(nsresult& aErrorCode,
+                                   nsCSSDeclaration* aDeclaration,
+                                   const nsString& aName, const nsString& aRaw,
+                                   PRBool aCheckForBraces, PRBool* aChanged)
+{
+  nsAutoString value(aRaw);
+  RZTrim(value);
+  if ((aName.LowerCaseEqualsLiteral("mask-image") ||
+       aName.LowerCaseEqualsLiteral("-webkit-mask-image")) &&
+      !value.LowerCaseEqualsLiteral("none")) {
+    mSawMaskImage = PR_TRUE;
+  }
+
+  PRBool important = PR_FALSE;
+  if (value.Length() > 9 &&
+      StringTail(value, 9).LowerCaseEqualsLiteral("important")) {
+    nsAutoString head(Substring(value, 0, value.Length() - 9));
+    RZTrim(head);
+    if (!head.IsEmpty() && head.CharAt(head.Length() - 1) == '!') {
+      head.Truncate(head.Length() - 1);
+      RZTrim(head);
+      value = head;
+      important = PR_TRUE;
+    }
+  }
+
+  // An unknown property: leave the terminator for SkipDeclaration().
+  if (!AddVarDeclaration(aDeclaration, aName, value, important))
+    return PR_FALSE;
+
+  // the terminator
+  if (GetToken(aErrorCode, PR_TRUE)) {
+    if (mToken.IsSymbol('}'))
+      UngetToken();
+  }
+  *aChanged = PR_TRUE;
+  return PR_TRUE;
+}
+
+static void RZAppendLonghands(nsString& aList, nsCSSProperty aProp)
+{
+  if (eCSSProperty_UNKNOWN == aProp)
+    return;
+  if (nsCSSProps::IsShorthand(aProp)) {
+    CSSPROPS_FOR_SHORTHAND_SUBPROPERTIES(p, aProp) {
+      aList.Append(PRUnichar(*p));
+    }
+  } else {
+    aList.Append(PRUnichar(aProp));
+  }
+}
+
+RZVarData::~RZVarData()
+{
+  for (PRInt32 i = 0; i < mItems.Count(); ++i)
+    delete At(i);
+}
+
+RZVarData* RZVarData::Clone() const
+{
+  RZVarData* data = new RZVarData();
+  if (data) {
+    data->mSheetURI = mSheetURI;
+    data->mBaseURI = mBaseURI;
+    for (PRInt32 i = 0; i < mItems.Count(); ++i) {
+      RZVarDecl* decl = new RZVarDecl(*At(i));
+      if (decl)
+        data->mItems.AppendElement(decl);
+    }
+  }
+  return data;
+}
+
+RZVarDecl* RZVarData::FindName(const nsAString& aName) const
+{
+  for (PRInt32 i = mItems.Count() - 1; i >= 0; --i) {
+    if (At(i)->name.Equals(aName))
+      return At(i);
+  }
+  return nsnull;
+}
+
+void RZVarData::RemoveName(const nsAString& aName)
+{
+  for (PRInt32 i = mItems.Count() - 1; i >= 0; --i) {
+    RZVarDecl* decl = At(i);
+    if (decl->name.Equals(aName)) {
+      mItems.RemoveElementAt(i);
+      delete decl;
+    }
+  }
+}
+
+void RZVarData::Set(const nsAString& aName, const nsAString& aValue,
+                    nsCSSProperty aProp, nsCSSProperty aProp2,
+                    PRBool aImportant)
+{
+  RZVarDecl* old = FindName(aName);
+  if (old && old->important && !aImportant)
+    return;
+  RemoveName(aName);
+
+  // what an earlier shorthand had lost to plain declarations is set again
+  nsAutoString mine;
+  RZAppendLonghands(mine, aProp);
+  RZAppendLonghands(mine, aProp2);
+  for (PRInt32 i = 0; i < mItems.Count(); ++i) {
+    for (PRUint32 j = 0; j < mine.Length(); ++j)
+      At(i)->excluded.StripChar(mine.CharAt(j));
+  }
+
+  RZVarDecl* decl = new RZVarDecl();
+  if (decl) {
+    decl->name = aName;
+    decl->value = aValue;
+    decl->prop = aProp;
+    decl->prop2 = aProp2;
+    decl->important = aImportant;
+    mItems.AppendElement(decl);
+  }
+}
+
+void RZVarData::Override(nsCSSProperty aProp, PRBool aImportant)
+{
+  nsAutoString theirs;
+  RZAppendLonghands(theirs, aProp);
+  for (PRInt32 i = mItems.Count() - 1; i >= 0; --i) {
+    RZVarDecl* decl = At(i);
+    if (decl->IsCustom() || (decl->important && !aImportant))
+      continue;
+    nsAutoString mine;
+    RZAppendLonghands(mine, decl->prop);
+    RZAppendLonghands(mine, decl->prop2);
+    PRUint32 overlap = 0;
+    for (PRUint32 j = 0; j < mine.Length(); ++j) {
+      if (theirs.FindChar(mine.CharAt(j)) >= 0) {
+        ++overlap;
+        if (decl->excluded.FindChar(mine.CharAt(j)) < 0)
+          decl->excluded.Append(mine.CharAt(j));
+      }
+    }
+    if (overlap && decl->excluded.Length() >= mine.Length()) {
+      mItems.RemoveElementAt(i);
+      delete decl;
+    }
+  }
+}
+
+void RZVarData::AppendToString(nsAString& aString) const
+{
+  for (PRInt32 i = 0; i < mItems.Count(); ++i) {
+    RZVarDecl* decl = At(i);
+    if (!aString.IsEmpty())
+      aString.Append(PRUnichar(' '));
+    aString.Append(decl->name);
+    aString.AppendLiteral(": ");
+    aString.Append(decl->value);
+    if (decl->important)
+      aString.AppendLiteral(" ! important");
+    aString.Append(PRUnichar(';'));
+  }
+}
+
+RZVarMap::RZVarMap(RZVarMap* aParent)
+  : mParent(aParent), mRefCnt(0)
+{
+  if (mParent)
+    mParent->AddRef();
+  mOwn.Init();
+}
+
+RZVarMap::~RZVarMap()
+{
+  if (mParent)
+    mParent->Release();
+}
+
+nsrefcnt RZVarMap::Release()
+{
+  if (--mRefCnt == 0) {
+    delete this;
+    return 0;
+  }
+  return mRefCnt;
+}
+
+PRBool RZVarMap::Get(const nsAString& aName, nsAString& aValue) const
+{
+  for (const RZVarMap* map = this; map; map = map->mParent) {
+    nsString value;
+    if (map->mOwn.Get(aName, &value)) {
+      aValue = value;
+      return PR_TRUE;
+    }
+  }
+  return PR_FALSE;
+}
+
+// The substituted declarations of one rule, as a rule of their own.
+class RZVarRule : public nsIStyleRule {
+public:
+  RZVarRule(nsCSSDeclaration* aDeclaration) : mDeclaration(aDeclaration) {}
+
+  NS_DECL_ISUPPORTS
+
+  NS_IMETHOD MapRuleInfoInto(nsRuleData* aRuleData) {
+    return mDeclaration->MapRuleInfoInto(aRuleData);
+  }
+#ifdef DEBUG
+  NS_IMETHOD List(FILE* out = stdout, PRInt32 aIndent = 0) const {
+    return NS_OK;
+  }
+#endif
+
+private:
+  ~RZVarRule() { mDeclaration->RuleAbort(); }
+
+  nsCSSDeclaration* mDeclaration;
+};
+
+NS_IMPL_ISUPPORTS1(RZVarRule, nsIStyleRule)
+
+// Rules by what they say, so that equal substitutions share rule nodes.
+static nsInterfaceHashtable<nsStringHashKey, nsIStyleRule>* gRZRules = nsnull;
+static nsICSSParser* gRZParser = nsnull;
+
+void RZVarsShutdown()
+{
+  delete gRZRules;
+  gRZRules = nsnull;
+  NS_IF_RELEASE(gRZParser);
+}
+
+static already_AddRefed<nsIStyleRule>
+RZMakeVarRule(const RZVarData* aData, PRBool aImportant, const RZVarMap* aVars)
+{
+  nsAutoString text, excluded;
+  for (PRInt32 i = 0; i < aData->Count(); ++i) {
+    RZVarDecl* decl = aData->At(i);
+    if (decl->IsCustom() || !decl->important != !aImportant)
+      continue;
+    text.Append(decl->name);
+    text.AppendLiteral(": ");
+    nsAutoString value;
+    RZSubstituteVars(decl->value, value, aVars, 0);
+    text.Append(value);
+    text.Append(PRUnichar(';'));
+    excluded.Append(decl->excluded);
+  }
+  if (text.IsEmpty())
+    return nsnull;
+
+  nsAutoString key(text);
+  key.Append(PRUnichar('|'));
+  key.Append(excluded);
+  if (aData->mBaseURI && FindInReadable(NS_LITERAL_STRING("url("), text)) {
+    nsCAutoString spec;
+    aData->mBaseURI->GetSpec(spec);
+    key.Append(PRUnichar('|'));
+    AppendUTF8toUTF16(spec, key);
+  }
+
+  if (!gRZRules) {
+    gRZRules = new nsInterfaceHashtable<nsStringHashKey, nsIStyleRule>();
+    if (!gRZRules || !gRZRules->Init()) {
+      delete gRZRules;
+      gRZRules = nsnull;
+      return nsnull;
+    }
+  }
+  nsIStyleRule* rule = nsnull;
+  if (gRZRules->Get(key, &rule))
+    return rule;
+
+  if (!gRZParser && NS_FAILED(NS_NewCSSParser(&gRZParser)))
+    return nsnull;
+  nsCSSDeclaration* declaration = new nsCSSDeclaration();
+  if (!declaration || !declaration->InitializeEmpty()) {
+    if (declaration)
+      declaration->RuleAbort();
+    return nsnull;
+  }
+  PRBool changed;
+  gRZParser->ParseAndAppendDeclaration(text, aData->mSheetURI, aData->mBaseURI,
+                                       declaration, PR_FALSE, &changed,
+                                       PR_TRUE);
+  for (PRUint32 j = 0; j < excluded.Length(); ++j)
+    declaration->RemoveProperty(nsCSSProperty(excluded.CharAt(j)));
+
+  rule = new RZVarRule(declaration);
+  if (!rule) {
+    declaration->RuleAbort();
+    return nsnull;
+  }
+  NS_ADDREF(rule);
+  // scripts that animate a variable must not grow this without bound; the
+  // rule tree keeps its own references
+  if (gRZRules->Count() >= 4000)
+    gRZRules->Clear();
+  gRZRules->Put(key, rule);
+  return rule;
+}
+
+static RZVarData* RZVarDataOf(nsIStyleRule* aRule)
+{
+  nsCOMPtr<nsICSSStyleRule> styleRule(do_QueryInterface(aRule));
+  if (!styleRule)
+    return nsnull;
+  nsCSSDeclaration* declaration = styleRule->GetDeclaration();
+  return declaration ? declaration->VarData() : nsnull;
+}
+
+RZVarMap* RZApplyVars(nsRuleWalker* aWalker, RZVarMap* aParentVars,
+                      PRBool aRewalk)
+{
+  RZVarMap* vars = aParentVars;
+  if (!gRZVarsInUse) {
+    NS_IF_ADDREF(vars);
+    return vars;
+  }
+
+  // the rules on the path, the most important first
+  nsAutoVoidArray rules, datas;
+  PRBool hasCustom = PR_FALSE, hasRefs = PR_FALSE;
+  nsRuleNode* node;
+  for (node = aWalker->GetCurrentNode(); node && node->GetParent();
+       node = node->GetParent()) {
+    RZVarData* data = RZVarDataOf(node->GetRule());
+    rules.AppendElement(node->GetRule());
+    datas.AppendElement(data);
+    if (data) {
+      for (PRInt32 i = 0; i < data->Count(); ++i) {
+        if (data->At(i)->IsCustom())
+          hasCustom = PR_TRUE;
+        else
+          hasRefs = PR_TRUE;
+      }
+    }
+  }
+
+  PRInt32 count = rules.Count();
+  if (hasCustom) {
+    vars = new RZVarMap(aParentVars);
+    if (!vars)
+      return nsnull;
+    nsStringArray own;
+    PRInt32 important, r;
+    for (important = 0; important < 2; ++important) {
+      for (r = count - 1; r >= 0; --r) {
+        RZVarData* data = NS_STATIC_CAST(RZVarData*, datas.ElementAt(r));
+        for (PRInt32 i = 0; data && i < data->Count(); ++i) {
+          RZVarDecl* decl = data->At(i);
+          if (decl->IsCustom() && !decl->important == !important) {
+            vars->Set(decl->name, decl->value);
+            own.AppendString(decl->name);
+          }
+        }
+      }
+    }
+    // a value may refer to other variables of this element or of ancestors
+    for (PRInt32 n = 0; n < own.Count(); ++n) {
+      nsAutoString value;
+      if (vars->Get(*own.StringAt(n), value) && RZHasVarReference(value)) {
+        nsAutoString substituted;
+        RZSubstituteVars(value, substituted, vars, 0);
+        vars->Set(*own.StringAt(n), substituted);
+      }
+    }
+  }
+  NS_IF_ADDREF(vars);
+
+  if (aRewalk && hasRefs) {
+    // the walker only holds the rules weakly while we rebuild the path
+    nsCOMArray<nsIStyleRule> path;
+    PRInt32 r;
+    for (r = count - 1; r >= 0; --r)
+      path.AppendObject(NS_STATIC_CAST(nsIStyleRule*, rules.ElementAt(r)));
+
+    aWalker->Reset();
+    PRInt32 important;
+    for (important = 0; important < 2; ++important) {
+      for (r = 0; r < count; ++r) {
+        if (!important)
+          aWalker->Forward(path[r]);
+        RZVarData* data =
+          NS_STATIC_CAST(RZVarData*, datas.ElementAt(count - 1 - r));
+        if (data) {
+          nsCOMPtr<nsIStyleRule> extra =
+            RZMakeVarRule(data, important, vars);
+          if (extra)
+            aWalker->Forward(extra);
+        }
+      }
+    }
+  }
+  return vars;
+}

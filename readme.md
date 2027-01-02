@@ -134,12 +134,13 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   masks no longer show up as solid squares
 * a percentage `max-width` no longer shrinks images, or collapses blocks, while the containing
   block is still being sized to its content (tables, floats, flex items)
-* custom properties: `--name: value` declarations and `var(--name)` / `var(--name, fallback)` in
-  any property value, in a `style` attribute and in a single declaration. `var()` is resolved
-  textually before the declaration is parsed, so a `calc()` in the value works too. `var()` is not resolved
-  per element: one definition per sheet is used, taken from `:root` / `html` / `body` first,
-  then from a media query, then from the first other selector; dark colour scheme and print
-  blocks are ignored, and an unresolved `var()` drops the declaration
+* custom properties per element: `--name: value` and `var(--name)` / `var(--name, fallback)`
+  follow the cascade and inheritance (themes per subtree, `.btn.primary { --bg: ... }`, media
+  queries, `style` attributes, `style.setProperty('--x', ...)`,
+  `getComputedStyle(e).getPropertyValue('--x')`). Rules are only re-evaluated for pages that use
+  them. Not as in the standard: a value that turns out invalid keeps what an earlier declaration
+  of the same rule set; `var()` does not work with the `!important` order between style sheets in
+  every case; custom properties are not listed by `style.item()`
 * `calc()` for lengths: sums of lengths (`px`, `em`, `ex`, `in`, `cm`, `mm`, `pt`, `pc`, `rem`),
   `*` and `/` by a plain number and parenthesized sub-expressions, e.g.
   `width: calc(100px + 20px)`, `padding: calc(4px + 2px) calc(3px * 2)`,
@@ -157,6 +158,6 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * CSS3 Selectors Test (tools.css3.info/selectors-test): **41/41 selectors, 574/574 checks**
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
   flexbox 22, flex-wrap 13,
-  flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8, calc 14, rem-test 12, selectors-api,
+  flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8 + 32, calc 14, rem-test 12, selectors-api,
   dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146): all passing
 

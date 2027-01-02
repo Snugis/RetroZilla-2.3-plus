@@ -112,6 +112,10 @@ public:
   NS_HIDDEN_(void) SetStyle(nsStyleStructID aSID, nsStyleStruct* aStruct);
 
   nsRuleNode* GetRuleNode() { return mRuleNode; }
+
+  // CSS custom properties in effect here (nsCSSVars.h), or null.
+  class RZVarMap* GetVars() const { return mVars; }
+  void SetVars(class RZVarMap* aVars) NS_HIDDEN;
   void AddStyleBit(const PRUint32& aBit) { mBits |= aBit; }
 
   /*
@@ -211,6 +215,7 @@ protected:
   PRUint32                mBits; // Which structs are inherited from the
                                  // parent context.
   PRUint32                mRefCnt;
+  class RZVarMap*         mVars;
 };
 
 NS_HIDDEN_(already_AddRefed<nsStyleContext>)

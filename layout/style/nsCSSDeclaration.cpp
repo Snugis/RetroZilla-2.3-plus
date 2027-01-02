@@ -38,6 +38,7 @@
  * ***** END LICENSE BLOCK ***** */
 #include "nscore.h"
 #include "nsCSSDeclaration.h"
+#include "nsCSSVars.h"
 #include "nsString.h"
 #include "nsIAtom.h"
 #include "nsUnicharUtils.h"
@@ -82,7 +83,8 @@ MOZ_DECL_CTOR_COUNTER(nsCSSDeclaration)
 nsCSSDeclaration::nsCSSDeclaration() 
   : mOrder(eCSSProperty_COUNT_no_shorthands, 8),
     mData(nsnull),
-    mImportantData(nsnull)
+    mImportantData(nsnull),
+    mVarData(nsnull)
 {
   MOZ_COUNT_CTOR(nsCSSDeclaration);
 }
@@ -91,7 +93,8 @@ nsCSSDeclaration::nsCSSDeclaration(const nsCSSDeclaration& aCopy)
   : mOrder(eCSSProperty_COUNT_no_shorthands, aCopy.mOrder.Count()),
     mData(aCopy.mData ? aCopy.mData->Clone() : nsnull),
     mImportantData(aCopy.mImportantData ? aCopy.mImportantData->Clone()
-                                         : nsnull)
+                                         : nsnull),
+    mVarData(aCopy.mVarData ? aCopy.mVarData->Clone() : nsnull)
 {
   MOZ_COUNT_CTOR(nsCSSDeclaration);
   mOrder = aCopy.mOrder;
@@ -99,6 +102,7 @@ nsCSSDeclaration::nsCSSDeclaration(const nsCSSDeclaration& aCopy)
 
 nsCSSDeclaration::~nsCSSDeclaration(void)
 {
+  ClearVarData();
   if (mData) {
     mData->Destroy();
   }
@@ -107,6 +111,21 @@ nsCSSDeclaration::~nsCSSDeclaration(void)
   }
 
   MOZ_COUNT_DTOR(nsCSSDeclaration);
+}
+
+RZVarData*
+nsCSSDeclaration::EnsureVarData()
+{
+  if (!mVarData)
+    mVarData = new RZVarData();
+  return mVarData;
+}
+
+void
+nsCSSDeclaration::ClearVarData()
+{
+  delete mVarData;
+  mVarData = nsnull;
 }
 
 nsresult
@@ -128,6 +147,9 @@ nsCSSDeclaration::ValueAppended(nsCSSProperty aProperty)
 nsresult
 nsCSSDeclaration::RemoveProperty(nsCSSProperty aProperty)
 {
+  if (mVarData)
+    mVarData->Override(aProperty, PR_TRUE);
+
   nsCSSExpandedDataBlock data;
   data.Expand(&mData, &mImportantData);
   NS_ASSERTION(!mData && !mImportantData, "Expand didn't null things out");
@@ -1368,6 +1390,8 @@ nsCSSDeclaration::ToString(nsAString& aString) const
     // if the string is not empty, we have a trailing whitespace we should remove
     aString.Truncate(aString.Length() - 1);
   }
+  if (mVarData)
+    mVarData->AppendToString(aString);
   return NS_OK;
 }
 

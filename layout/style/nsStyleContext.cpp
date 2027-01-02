@@ -53,6 +53,7 @@
 #include "nsRuleNode.h"
 #include "nsUnitConversion.h"
 #include "nsStyleContext.h"
+#include "nsCSSVars.h"
 #include "imgIRequest.h"
 
 #include "nsPrintfCString.h"
@@ -74,7 +75,8 @@ nsStyleContext::nsStyleContext(nsStyleContext* aParent,
     mPseudoTag(aPseudoTag),
     mRuleNode(aRuleNode),
     mBits(0),
-    mRefCnt(0)
+    mRefCnt(0),
+    mVars(nsnull)
 {
   mNextSibling = this;
   mPrevSibling = this;
@@ -90,8 +92,19 @@ nsStyleContext::nsStyleContext(nsStyleContext* aParent,
                "NS_STYLE_INHERIT_MASK must be bigger, and other bits shifted");
 }
 
+void
+nsStyleContext::SetVars(RZVarMap* aVars)
+{
+  if (aVars)
+    aVars->AddRef();
+  if (mVars)
+    mVars->Release();
+  mVars = aVars;
+}
+
 nsStyleContext::~nsStyleContext()
 {
+  SetVars(nsnull);
   NS_ASSERTION((nsnull == mChild) && (nsnull == mEmptyChild), "destructing context with children");
 
   nsPresContext *presContext = mRuleNode->GetPresContext();

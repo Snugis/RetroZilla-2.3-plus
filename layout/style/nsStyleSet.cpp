@@ -37,6 +37,7 @@
  *
  * ***** END LICENSE BLOCK ***** */
 #include "nsStyleSet.h"
+#include "nsCSSVars.h"
 #include "nsNetUtil.h"
 #include "nsICSSStyleSheet.h"
 #include "nsIDocument.h"
@@ -388,8 +389,28 @@ nsStyleSet::GetContext(nsPresContext* aPresContext,
                                 aPresContext).get();
     if (!aParentContext && result)
       mRoots.AppendElement(result);
+    // inherit the custom properties; GetContextWithVars() may add more
+    if (result && aParentContext)
+      result->SetVars(aParentContext->GetVars());
   }
 
+  return result;
+}
+
+already_AddRefed<nsStyleContext>
+nsStyleSet::GetContextWithVars(nsPresContext* aPresContext,
+                               nsStyleContext* aParentContext,
+                               nsIAtom* aPseudoTag)
+{
+  RZVarMap* vars =
+    RZApplyVars(mRuleWalker,
+                aParentContext ? aParentContext->GetVars() : nsnull, PR_TRUE);
+  nsStyleContext* result =
+    GetContext(aPresContext, aParentContext, aPseudoTag).get();
+  if (result)
+    result->SetVars(vars);
+  if (vars)
+    vars->Release();
   return result;
 }
 
@@ -600,7 +621,7 @@ nsStyleSet::ResolveStyleFor(nsIContent* aContent,
         mRuleProcessors[eOverrideSheet]) {
       ElementRuleProcessorData data(presContext, aContent, mRuleWalker);
       FileRules(EnumRulesMatching, &data);
-      result = GetContext(presContext, aParentContext, nsnull).get();
+      result = GetContextWithVars(presContext, aParentContext, nsnull).get();
 
       // Now reset the walker back to the root of the tree.
       mRuleWalker->Reset();
@@ -672,7 +693,8 @@ nsStyleSet::ResolvePseudoStyleFor(nsIContent* aParentContent,
                                    aComparator, mRuleWalker);
       FileRules(EnumPseudoRulesMatching, &data);
 
-      result = GetContext(presContext, aParentContext, aPseudoTag).get();
+      result = GetContextWithVars(presContext, aParentContext,
+                                  aPseudoTag).get();
 
       // Now reset the walker back to the root of the tree.
       mRuleWalker->Reset();
@@ -710,7 +732,8 @@ nsStyleSet::ProbePseudoStyleFor(nsIContent* aParentContent,
       FileRules(EnumPseudoRulesMatching, &data);
 
       if (!mRuleWalker->AtRoot())
-        result = GetContext(presContext, aParentContext, aPseudoTag).get();
+        result = GetContextWithVars(presContext, aParentContext,
+                                  aPseudoTag).get();
 
       // Now reset the walker back to the root of the tree.
       mRuleWalker->Reset();
@@ -751,6 +774,7 @@ nsStyleSet::Shutdown(nsPresContext* aPresContext)
 
   mRuleTree->Destroy();
   mRuleTree = nsnull;
+  RZVarsShutdown();
 
   mDefaultStyleData.Destroy(0, aPresContext);
 }
@@ -819,8 +843,17 @@ nsStyleSet::ReParentStyleContext(nsPresContext* aPresContext,
       nsRuleNode* ruleNode = aStyleContext->GetRuleNode();
       mRuleWalker->SetCurrentNode(ruleNode);
 
-      already_AddRefed<nsStyleContext> result =
-          GetContext(aPresContext, aNewParentContext, pseudoTag);
+      // the path already has the substituted rules; keep the own variables
+      RZVarMap* vars =
+        RZApplyVars(mRuleWalker,
+                    aNewParentContext ? aNewParentContext->GetVars() : nsnull,
+                    PR_FALSE);
+      nsStyleContext* result =
+        GetContext(aPresContext, aNewParentContext, pseudoTag).get();
+      if (result)
+        result->SetVars(vars);
+      if (vars)
+        vars->Release();
       mRuleWalker->Reset();
       return result;
     }

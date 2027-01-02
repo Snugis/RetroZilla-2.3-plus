@@ -40,6 +40,7 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "nsComputedDOMStyle.h"
+#include "nsCSSVars.h"
 
 #include "nsDOMError.h"
 #include "nsDOMString.h"
@@ -276,6 +277,21 @@ nsComputedDOMStyle::GetPropertyValue(const nsAString& aPropertyName,
   nsCOMPtr<nsIDOMCSSValue> val;
 
   aReturn.Truncate();
+
+  if (aPropertyName.Length() > 2 && aPropertyName.First() == '-' &&
+      Substring(aPropertyName, 1, 1).EqualsLiteral("-")) {
+    nsCOMPtr<nsIDocument> document = do_QueryReferent(mDocumentWeak);
+    NS_ENSURE_TRUE(document, NS_ERROR_NOT_AVAILABLE);
+    document->FlushPendingNotifications(Flush_Style);
+    nsIPresShell* presShell = document->GetShellAt(0);
+    NS_ENSURE_TRUE(presShell, NS_ERROR_NOT_AVAILABLE);
+    nsRefPtr<nsStyleContext> context =
+      nsInspectorCSSUtils::GetStyleContextForContent(mContent, mPseudo,
+                                                     presShell);
+    if (context && context->GetVars())
+      context->GetVars()->Get(aPropertyName, aReturn);
+    return NS_OK;
+  }
 
   nsresult rv = GetPropertyCSSValue(aPropertyName, getter_AddRefs(val));
   NS_ENSURE_SUCCESS(rv, rv);

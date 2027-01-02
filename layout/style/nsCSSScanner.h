@@ -193,6 +193,15 @@ protected:
   PRInt32 Read(nsresult& aErrorCode);
   PRInt32 Peek(nsresult& aErrorCode);
   void Unread();
+public:
+  /*
+   * RZ: look at the text of a declaration value, up to the ";" or "}" that
+   * ends it.  aValue gets it without comments.  It is consumed (but not the
+   * terminator) if aAlways is set or it uses var(); otherwise everything is
+   * pushed back.  Returns whether it was consumed.
+   */
+  PRBool ReadRawValue(nsresult& aErrorCode, PRBool aAlways, nsString& aValue);
+protected:
   void Pushback(PRUnichar aChar);
   PRBool LookAhead(nsresult& aErrorCode, PRUnichar aChar);
   PRBool EatWhiteSpace(nsresult& aErrorCode);

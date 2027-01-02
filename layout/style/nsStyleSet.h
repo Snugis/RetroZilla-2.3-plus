@@ -229,6 +229,11 @@ class nsStyleSet
   void WalkRuleProcessors(nsIStyleRuleProcessor::EnumFunc aFunc,
                           RuleProcessorData* aData);
 
+  // RZ: apply custom properties to the walker's path, then get the context.
+  NS_HIDDEN_(already_AddRefed<nsStyleContext>)
+    GetContextWithVars(nsPresContext* aPresContext,
+                       nsStyleContext* aParentContext, nsIAtom* aPseudoTag);
+
   already_AddRefed<nsStyleContext> GetContext(nsPresContext* aPresContext,
                                               nsStyleContext* aParentContext,
                                               nsIAtom* aPseudoTag);

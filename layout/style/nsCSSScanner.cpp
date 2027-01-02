@@ -523,11 +523,11 @@ void nsCSSScanner::Unread()
 void nsCSSScanner::Pushback(PRUnichar aChar)
 {
   if (mPushbackCount == mPushbackSize) { // grow buffer
-    PRUnichar*  newPushback = new PRUnichar[mPushbackSize + 4];
+    PRUnichar*  newPushback = new PRUnichar[mPushbackSize * 2];
     if (nsnull == newPushback) {
       return;
     }
-    mPushbackSize += 4;
+    mPushbackSize *= 2;
     memcpy(newPushback, mPushback, sizeof(PRUnichar) * mPushbackCount);
     if (mPushback != mLocalPushback) {
       delete [] mPushback;
@@ -535,6 +535,78 @@ void nsCSSScanner::Pushback(PRUnichar aChar)
     mPushback = newPushback;
   }
   mPushback[mPushbackCount++] = aChar;
+}
+
+PRBool nsCSSScanner::ReadRawValue(nsresult& aErrorCode, PRBool aAlways,
+                                  nsString& aValue)
+{
+  nsAutoString seen;
+  PRInt32 depth = 0;
+  PRInt32 quote = 0;
+  PRBool comment = PR_FALSE, escaped = PR_FALSE, usesVar = PR_FALSE;
+  PRInt32 c;
+  aValue.Truncate();
+  while ((c = Read(aErrorCode)) >= 0) {
+    PRUnichar ch = PRUnichar(c);
+    PRUnichar prev = seen.IsEmpty() ? 0 : seen.CharAt(seen.Length() - 1);
+    if (comment) {
+      seen.Append(ch);
+      if (ch == '/' && prev == '*')
+        comment = PR_FALSE;
+      continue;
+    }
+    if (!quote && !escaped && depth == 0 && (ch == ';' || ch == '}')) {
+      Pushback(ch);
+      break;
+    }
+    seen.Append(ch);
+    if (escaped) {
+      escaped = PR_FALSE;
+    }
+    else if (ch == '\\') {
+      escaped = PR_TRUE;
+    }
+    else if (quote) {
+      if (ch == quote || ch == '\n')
+        quote = 0;
+    }
+    else if (ch == '"' || ch == '\'') {
+      quote = ch;
+    }
+    else if (ch == '*' && prev == '/') {
+      comment = PR_TRUE;
+      // the "*" must not close the comment it opens
+      seen.Append(PRUnichar(' '));
+      aValue.Truncate(aValue.Length() - 1);
+      aValue.Append(PRUnichar(' '));
+      continue;
+    }
+    else if (ch == '(' || ch == '[' || ch == '{') {
+      if (ch == '(' && aValue.Length() >= 3 &&
+          StringTail(aValue, 3).LowerCaseEqualsLiteral("var"))
+        usesVar = PR_TRUE;
+      ++depth;
+    }
+    else if ((ch == ')' || ch == ']' || ch == '}') && depth > 0) {
+      --depth;
+    }
+    aValue.Append(ch);
+  }
+
+  if (aAlways || usesVar)
+    return PR_TRUE;
+
+  // Give it all back, last character first.  The added spaces after "/*"
+  // are inside comments, so they do no harm.
+  PRInt32 i = seen.Length();
+  PRUnichar terminator = 0;
+  if (c >= 0)
+    terminator = PRUnichar(Read(aErrorCode));
+  if (terminator)
+    Pushback(terminator);
+  while (--i >= 0)
+    Pushback(seen.CharAt(i));
+  return PR_FALSE;
 }
 
 PRBool nsCSSScanner::LookAhead(nsresult& aErrorCode, PRUnichar aChar)
@@ -609,6 +681,19 @@ PRBool nsCSSScanner::Next(nsresult& aErrorCode, nsCSSToken& aToken)
   // IDENT
   if (StartsIdent(ch, Peek(aErrorCode), lexTable))
     return ParseIdent(aErrorCode, ch, aToken);
+
+  // RZ: a custom property name, "--name"
+  if (ch == '-' && Peek(aErrorCode) == '-') {
+    (void) Read(aErrorCode);
+    PRInt32 following = Peek(aErrorCode);
+    if (following >= 0 &&
+        (following > 255 || (lexTable[following] & IS_IDENT) != 0)) {
+      aToken.mIdent.Assign(PRUnichar('-'));
+      aToken.mType = eCSSToken_Ident;
+      return GatherIdent(aErrorCode, '-', aToken.mIdent);
+    }
+    Pushback(PRUnichar('-'));
+  }
 
   // From this point on, 0 <= ch < 256.
      

@@ -50,8 +50,14 @@
 #include "nsCSSDataBlock.h"
 #include "nsCSSStruct.h"
 
+class RZVarData;
+
 class nsCSSDeclaration {
 public:
+  // Custom properties and var() declarations (nsCSSVars.h), or null.
+  RZVarData* VarData() const { return mVarData; }
+  RZVarData* EnsureVarData();
+
   /**
    * Construct an |nsCSSDeclaration| that is in an invalid state (null
    * |mData|) and cannot be used until its |CompressFrom| method or
@@ -130,6 +136,7 @@ public:
    * new data by a call to |CompressFrom|.
    */
   void ClearData() {
+    ClearVarData();
     mData->Destroy();
     mData = nsnull;
     if (mImportantData) {
@@ -241,6 +248,9 @@ public:
       delete this;
     }
 private:
+  void ClearVarData();
+  RZVarData* mVarData;
+
   // Block everyone, except us or a derivative, from deleting us.
   ~nsCSSDeclaration(void);
     

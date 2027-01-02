@@ -48,7 +48,14 @@
 #include "nsReadableUtils.h"
 
 #include "nsContentUtils.h"
+#include "nsCSSVars.h"
 
+
+static PRBool RZIsCustomName(const nsAString& aName)
+{
+  return aName.Length() > 2 && aName.First() == '-' &&
+         Substring(aName, 1, 1).EqualsLiteral("-");
+}
 
 nsDOMCSSDeclaration::nsDOMCSSDeclaration()
   : mInner(this)
@@ -83,6 +90,13 @@ nsDOMCSSDeclaration::GetPropertyValue(const nsCSSProperty aPropID,
   aValue.Truncate();
   if (decl) {
     result = decl->GetValue(aPropID, aValue);
+    if (aValue.IsEmpty() && decl->VarData()) {
+      // set with var(): give back the text
+      NS_ConvertASCIItoUTF16 name(nsCSSProps::GetStringValue(aPropID));
+      RZVarDecl* var = decl->VarData()->FindName(name);
+      if (var)
+        aValue = var->value;
+    }
   }
 
   return result;
@@ -167,6 +181,18 @@ NS_IMETHODIMP
 nsDOMCSSDeclaration::GetPropertyValue(const nsAString& aPropertyName, 
                                       nsAString& aReturn)
 {
+  if (RZIsCustomName(aPropertyName)) {
+    nsCSSDeclaration *decl;
+    GetCSSDeclaration(&decl, PR_FALSE);
+    aReturn.Truncate();
+    if (decl && decl->VarData()) {
+      RZVarDecl* var = decl->VarData()->FindName(aPropertyName);
+      if (var)
+        aReturn = var->value;
+    }
+    return NS_OK;
+  }
+
   const nsCSSProperty propID = nsCSSProps::LookupProperty(aPropertyName);
   if (propID == eCSSProperty_UNKNOWN) {
     aReturn.Truncate();
@@ -196,6 +222,21 @@ nsDOMCSSDeclaration::SetProperty(const nsAString& aPropertyName,
                                  const nsAString& aValue, 
                                  const nsAString& aPriority)
 {
+  if (RZIsCustomName(aPropertyName)) {
+    if (aValue.IsEmpty()) {
+      nsAutoString old;
+      return RemoveProperty(aPropertyName, old);
+    }
+    nsAutoString text(aPropertyName);
+    text.Append(PRUnichar(':'));
+    text.Append(aValue);
+    if (!aPriority.IsEmpty()) {
+      text.Append(PRUnichar('!'));
+      text.Append(aPriority);
+    }
+    return ParseDeclaration(text, PR_TRUE, PR_FALSE);
+  }
+
   // In the common (and fast) cases we can use the property id
   nsCSSProperty propID = nsCSSProps::LookupProperty(aPropertyName);
   if (propID == eCSSProperty_UNKNOWN) {
@@ -225,6 +266,21 @@ NS_IMETHODIMP
 nsDOMCSSDeclaration::RemoveProperty(const nsAString& aPropertyName,
                                     nsAString& aReturn)
 {
+  if (RZIsCustomName(aPropertyName)) {
+    GetPropertyValue(aPropertyName, aReturn);
+    nsCSSDeclaration *decl;
+    GetCSSDeclaration(&decl, PR_FALSE);
+    if (decl && decl->VarData() && decl->VarData()->FindName(aPropertyName)) {
+      // get a declaration that is safe to change, then tell the owner
+      GetCSSDeclaration(&decl, PR_TRUE);
+      if (decl && decl->VarData()) {
+        decl->VarData()->RemoveName(aPropertyName);
+        return DeclarationChanged();
+      }
+    }
+    return NS_OK;
+  }
+
   const nsCSSProperty propID = nsCSSProps::LookupProperty(aPropertyName);
   if (propID == eCSSProperty_UNKNOWN) {
     aReturn.Truncate();
