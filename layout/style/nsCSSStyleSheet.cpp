@@ -3162,6 +3162,7 @@ inline PRBool IsEventPseudo(nsIAtom* aAtom)
   return nsCSSPseudoClasses::active == aAtom || 
          nsCSSPseudoClasses::mozDragOver == aAtom || 
          nsCSSPseudoClasses::focus == aAtom || 
+         nsCSSPseudoClasses::focusWithin == aAtom ||
          nsCSSPseudoClasses::hover == aAtom ||
          nsCSSPseudoClasses::target == aAtom; 
          // XXX selected, enabled, disabled, selection?
@@ -3298,6 +3299,19 @@ static PRBool MatchNth(nsIContent* aParent, nsIContent* aContent,
     return diff > 0 && (diff % aA) == 0;
   }
   return diff < 0 && (diff % aA) == 0;
+}
+
+// is the focused element this one or one of its descendants?
+static PRBool
+HasFocusWithin(nsPresContext* aPresContext, nsIContent* aContent)
+{
+  nsCOMPtr<nsIContent> focused;
+  if (aPresContext)
+    aPresContext->EventStateManager()->GetFocusedContent(getter_AddRefs(focused));
+  nsIContent* content = focused;
+  while (content && content != aContent)
+    content = content->GetParent();
+  return content != nsnull;
 }
 
 #define STATE_CHECK(_state)                                  \
@@ -3545,6 +3559,11 @@ static PRBool SelectorMatches(RuleProcessorData &data,
         }
         else if (nsCSSPseudoClasses::focus == pseudoClass->mAtom) {
           result = STATE_CHECK(NS_EVENT_STATE_FOCUS);
+        }
+        else if (nsCSSPseudoClasses::focusWithin == pseudoClass->mAtom) {
+          result = (aStateMask & NS_EVENT_STATE_FOCUS) ||
+                   (localTrue == HasFocusWithin(data.mPresContext,
+                                                data.mContent));
         }
         else if (nsCSSPseudoClasses::hover == pseudoClass->mAtom) {
           result = STATE_CHECK(NS_EVENT_STATE_HOVER);
@@ -4277,6 +4296,7 @@ PRBool IsStateSelector(nsCSSSelector& aSelector)
         (pseudoClass->mAtom == nsCSSPseudoClasses::checked) ||
         (pseudoClass->mAtom == nsCSSPseudoClasses::mozDragOver) || 
         (pseudoClass->mAtom == nsCSSPseudoClasses::focus) || 
+        (pseudoClass->mAtom == nsCSSPseudoClasses::focusWithin) ||
         (pseudoClass->mAtom == nsCSSPseudoClasses::hover) ||
         (pseudoClass->mAtom == nsCSSPseudoClasses::target) ||
         (pseudoClass->mAtom == nsCSSPseudoClasses::link) ||

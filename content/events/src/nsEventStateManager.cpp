@@ -4224,6 +4224,21 @@ nsEventStateManager::SetContentState(nsIContent *aContent, PRInt32 aState)
         oldHover = oldHover->GetParent();
       }
 
+      // :focus-within depends on focus for the ancestors too
+      if (simpleStates & NS_EVENT_STATE_FOCUS) {
+        for (int n = 0; n < maxNotify; n++) {
+          if (!notifyContent[n] || !notifyContent[n]->GetDocument())
+            continue;
+          nsIDocument* doc = notifyContent[n]->GetDocument();
+          for (nsIContent* up = notifyContent[n]->GetParent(); up;
+               up = up->GetParent()) {
+            doc->BeginUpdate(UPDATE_CONTENT_STATE);
+            doc->ContentStatesChanged(up, nsnull, NS_EVENT_STATE_FOCUS);
+            doc->EndUpdate(UPDATE_CONTENT_STATE);
+          }
+        }
+      }
+
       if (notifyContent[0]) {
         doc1->ContentStatesChanged(notifyContent[0], notifyContent[1],
                                    simpleStates);
