@@ -1377,6 +1377,10 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 
     /* Initialize early for possible flags mutation via DestructuringExpr. */
     TREE_CONTEXT_INIT(&funtc);
+    if (ts->asyncNext) {
+        ts->asyncNext = JS_FALSE;
+        funtc.flags |= TCF_FUN_IS_GENERATOR | TCF_FUN_IS_ASYNC;
+    }
 
     /* Now parse formal argument list and compute fun->nargs. */
     MUST_MATCH_TOKEN(TOK_LP, JSMSG_PAREN_BEFORE_FORMAL);
@@ -1731,6 +1735,10 @@ ArrowExpressionBody(JSContext *cx, JSTokenStream *ts, JSFunction *fun,
             pn->pn_pos = expr->pn_pos;
             pn->pn_kid = expr;
             tc->flags |= TCF_RETURN_EXPR;
+            if (tc->flags & TCF_FUN_IS_ASYNC) {
+                pn->pn_type = TOK_YIELD;
+                pn->pn_op = JSOP_ASYNCRETURN;
+            }
 
             body = NewParseNode(cx, ts, PN_LIST, tc);
             if (body) {
@@ -1783,6 +1791,22 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSTreeContext funtc;
     BindData data;
     JSTokenType tt;
+    JSBool isAsync, paramList = JS_FALSE;
+    JSParseNode *firstParam = NULL;
+
+    isAsync = ts->asyncNext;
+    ts->asyncNext = JS_FALSE;
+    if (head->pn_type == TOK_LP && head->pn_arity == PN_LIST &&
+        head->pn_head->pn_type == TOK_NAME &&
+        AtomIs(head->pn_head->pn_atom, "async")) {
+        isAsync = JS_TRUE;
+        paramList = JS_TRUE;
+        firstParam = head->pn_head->pn_next;
+        for (pn2 = firstParam; pn2; pn2 = pn2->pn_next) {
+            if (!ArrowParamId(pn2))
+                goto bad_head;
+        }
+    } else
 
     /* Validate the head (it is already a parsed expression). */
     switch (head->pn_type) {
@@ -1825,6 +1849,8 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         return NULL;
 
     TREE_CONTEXT_INIT(&funtc);
+    if (isAsync)
+        funtc.flags |= TCF_FUN_IS_GENERATOR | TCF_FUN_IS_ASYNC;
 
     /* Bind the formal parameters. */
     data.pn = NULL;
@@ -1837,10 +1863,12 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if (head->pn_type == TOK_NAME) {
         if (!BindArg(cx, &data, head->pn_atom, tc))
             return NULL;
-    } else if (head->pn_type == TOK_RP) {
-        JSBool isList = (head->pn_kid->pn_type == TOK_COMMA &&
+    } else if (head->pn_type == TOK_RP || paramList) {
+        JSBool isList = paramList ||
+                        (head->pn_kid->pn_type == TOK_COMMA &&
                          head->pn_kid->pn_arity == PN_LIST);
-        JSParseNode *param = isList ? head->pn_kid->pn_head : head->pn_kid;
+        JSParseNode *param = paramList ? firstParam
+                             : isList ? head->pn_kid->pn_head : head->pn_kid;
 
         for (; param; param = isList ? param->pn_next : NULL) {
             JSParseNode *id = ArrowParamId(param);
@@ -2158,7 +2186,7 @@ ClassBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSParseNode *ctor, *key, *value, *member, **ctorSlot;
     JSAtom *atom, *keyAtom;
     uintN kind, savedKind;
-    JSBool savedDerived, ok;
+    JSBool savedDerived, ok, isAsync;
 
     ctor = NULL;
     ctorSlot = list->pn_tail;
@@ -2182,6 +2210,17 @@ ClassBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 tt = js_GetToken(cx, ts);
                 ts->flags &= ~TSF_KEYWORD_IS_NAME;
             }
+        }
+        isAsync = JS_FALSE;
+        if (tt == TOK_NAME && AtomIs(CURRENT_TOKEN(ts).t_atom, "async")) {
+            ts->flags |= TSF_KEYWORD_IS_NAME;
+            next = js_PeekTokenSameLine(cx, ts);
+            if (next == TOK_NAME || next == TOK_STRING ||
+                next == TOK_NUMBER || next == TOK_LB) {
+                isAsync = JS_TRUE;
+                tt = js_GetToken(cx, ts);
+            }
+            ts->flags &= ~TSF_KEYWORD_IS_NAME;
         }
         if (tt == TOK_NAME) {
             atom = CURRENT_TOKEN(ts).t_atom;
@@ -2255,6 +2294,7 @@ ClassBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 ts->classKind = CLASSCODE_CTOR;
 
             /* Fake a 'function' token, as for object method shorthand. */
+            ts->asyncNext = isAsync;
             CURRENT_TOKEN(ts).t_op = JSOP_NOP;
             CURRENT_TOKEN(ts).type = TOK_FUNCTION;
             value = FunctionExpr(cx, ts, tc);
@@ -3438,6 +3478,14 @@ ReturnOrYield(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         pn->pn_kid = NULL;
     }
 
+    if (tc->flags & TCF_FUN_IS_ASYNC) {
+        if (pn->pn_kid) {
+            pn->pn_type = TOK_YIELD;
+            pn->pn_op = JSOP_ASYNCRETURN;
+        }
+        return pn;
+    }
+
     if ((~tc->flags & (TCF_RETURN_EXPR | TCF_FUN_IS_GENERATOR)) == 0) {
         /* As in Python (see PEP-255), disallow return v; in generators. */
         ReportBadReturn(cx, ts, JSREPORT_ERROR,
@@ -3629,6 +3677,12 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     if (tt == TOK_NAME && AtomIs(CURRENT_TOKEN(ts).t_atom, "class") &&
         js_PeekToken(cx, ts) == TOK_NAME) {
         return ClassStmt(cx, ts, tc);
+    }
+
+    if (tt == TOK_NAME && AtomIs(CURRENT_TOKEN(ts).t_atom, "async") &&
+        js_PeekTokenSameLine(cx, ts) == TOK_FUNCTION) {
+        tt = js_GetToken(cx, ts);
+        ts->asyncNext = JS_TRUE;
     }
 
     switch (tt) {
@@ -4988,7 +5042,7 @@ Expr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         do {
 #if JS_HAS_GENERATORS
             pn2 = PN_LAST(pn);
-            if (pn2->pn_type == TOK_YIELD) {
+            if (pn2->pn_type == TOK_YIELD && pn2->pn_op != JSOP_AWAIT) {
                 js_ReportCompileErrorNumber(cx, pn2,
                                             JSREPORT_PN | JSREPORT_ERROR,
                                             JSMSG_BAD_YIELD_SYNTAX);
@@ -5406,6 +5460,21 @@ UnaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     tt = js_GetToken(cx, ts);
     ts->flags &= ~TSF_OPERAND;
 
+    if (tt == TOK_NAME && (tc->flags & TCF_FUN_IS_ASYNC) &&
+        AtomIs(CURRENT_TOKEN(ts).t_atom, "await")) {
+        pn = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!pn)
+            return NULL;
+        pn->pn_type = TOK_YIELD;
+        pn->pn_op = JSOP_AWAIT;
+        pn2 = UnaryExpr(cx, ts, tc);
+        if (!pn2)
+            return NULL;
+        pn->pn_pos.end = pn2->pn_pos.end;
+        pn->pn_kid = pn2;
+        return pn;
+    }
+
     switch (tt) {
       case TOK_UNARYOP:
       case TOK_PLUS:
@@ -5536,7 +5605,8 @@ ArgumentList(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             if (!argNode)
                 return JS_FALSE;
 #if JS_HAS_GENERATORS
-            if (argNode->pn_type == TOK_YIELD) {
+            if (argNode->pn_type == TOK_YIELD &&
+                argNode->pn_op != JSOP_AWAIT) {
                 js_ReportCompileErrorNumber(cx, argNode,
                                             JSREPORT_PN | JSREPORT_ERROR,
                                             JSMSG_BAD_YIELD_SYNTAX);
@@ -6638,6 +6708,29 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         }
     }
 
+    if (tt == TOK_NAME && !afterDot &&
+        AtomIs(CURRENT_TOKEN(ts).t_atom, "async")) {
+        JSTokenType next = js_PeekTokenSameLine(cx, ts);
+
+        if (next == TOK_FUNCTION) {
+            tt = js_GetToken(cx, ts);
+            ts->asyncNext = JS_TRUE;
+        } else if (next == TOK_NAME) {
+            (void) js_GetToken(cx, ts);
+            pn2 = NewNameNode(cx, ts, tc, CURRENT_TOKEN(ts).t_atom);
+            if (!pn2)
+                return NULL;
+            if (js_GetToken(cx, ts) != TOK_ARROW) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return NULL;
+            }
+            ts->asyncNext = JS_TRUE;
+            return ArrowFunction(cx, ts, tc, pn2);
+        }
+    }
+
     switch (tt) {
       case TOK_FUNCTION:
 #if JS_HAS_XML_SUPPORT
@@ -6981,6 +7074,17 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 break;
               case TOK_NAME:
                 propIsName = JS_TRUE;
+                if (AtomIs(CURRENT_TOKEN(ts).t_atom, "async")) {
+                    JSTokenType next;
+
+                    ts->flags |= TSF_KEYWORD_IS_NAME;
+                    next = js_PeekTokenSameLine(cx, ts);
+                    if (next == TOK_NAME) {
+                        (void) js_GetToken(cx, ts);
+                        ts->asyncNext = JS_TRUE;
+                    }
+                    ts->flags &= ~TSF_KEYWORD_IS_NAME;
+                }
 #if JS_HAS_GETTER_SETTER
                 {
                     JSAtom *atom;

@@ -6239,7 +6239,27 @@ interrupt:
             }
             goto out;
 
+          BEGIN_CASE(JSOP_ASYNC)
+            pc += JSOP_ASYNC_LENGTH;
+            SAVE_SP_AND_PC(fp);
+            obj = js_NewGenerator(cx, fp);
+            if (!obj) {
+                ok = JS_FALSE;
+            } else {
+                ok = js_RunAsync(cx, obj, &fp->rval);
+            }
+            goto out;
+
+          BEGIN_CASE(JSOP_ASYNCRETURN)
+            SAVE_SP_AND_PC(fp);
+            ok = js_MarkAsyncResult(cx, &sp[-1]);
+            if (!ok)
+                goto out;
+            goto do_yield;
+
+          BEGIN_CASE(JSOP_AWAIT)
           BEGIN_CASE(JSOP_YIELD)
+          do_yield:
             ASSERT_NOT_THROWING(cx);
             if (fp->flags & JSFRAME_FILTERING) {
                 /* FIXME: bug 309894 -- fix to eliminate this error. */

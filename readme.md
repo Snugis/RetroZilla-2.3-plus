@@ -34,6 +34,8 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   constructor arguments and has array methods, but is not a real array (`length` does not follow
   `a[i] = v`, `Array.isArray` is false); private `#` members are not supported; `toString()` of a
   class prints only its constructor
+* `async` functions, arrows and methods with `await`, built on generators and the page's
+  `Promise`. No `for await` and no top-level `await`
 * ES3/ES5 conformance fixes found with Acid3: array literal elisions are real holes
   (`1 in ['a', , 'c']` is false, the length still counts them), `Number.prototype.toString(undefined)`
   uses base 10 and an out-of-range radix throws `RangeError`, a `\uXXXX` escape that does not

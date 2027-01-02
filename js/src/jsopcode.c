@@ -2503,6 +2503,21 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
                        : SprintCString(&ss->sprinter, js_yield_str);
                 break;
 
+              case JSOP_ASYNC:
+                todo = -2;
+                break;
+
+              case JSOP_AWAIT:
+                rval = POP_STR();
+                todo = Sprint(&ss->sprinter, "await %s", rval);
+                break;
+
+              case JSOP_ASYNCRETURN:
+                op = JSOP_SETNAME;      /* turn off most parens */
+                rval = POP_STR();
+                todo = Sprint(&ss->sprinter, "return %s", rval);
+                break;
+
               case JSOP_ARRAYPUSH:
               {
                 uintN pos, blockpos, startpos;

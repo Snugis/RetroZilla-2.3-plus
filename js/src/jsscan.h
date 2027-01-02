@@ -269,6 +269,7 @@ struct JSTokenStream {
     uintN               classKind;      /* 0 outside class, else one of the
                                            CLASSCODE_* values */
     JSBool              classDerived;   /* the class has "extends" */
+    JSBool              asyncNext;      /* the next function is "async" */
     uintN               templateTop;    /* number of active template levels */
     uintN               templateStack[NESTED_TEMPLATE_LIMIT];
                                         /* brace depth of each `${ ... }` */

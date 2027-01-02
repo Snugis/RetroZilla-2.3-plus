@@ -148,6 +148,13 @@ extern JSBool
 js_SuperSet(JSContext *cx, JSStackFrame *fp, jsval base, jsval keyv,
             jsval value);
 
+/* Runtime of "async". */
+extern JSBool
+js_RunAsync(JSContext *cx, JSObject *generator, jsval *rvalp);
+
+extern JSBool
+js_MarkAsyncResult(JSContext *cx, jsval *vp);
+
 extern JSBool
 js_ClassEnter(JSContext *cx, JSStackFrame *fp, uintN flags);
 

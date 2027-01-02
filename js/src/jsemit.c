@@ -3137,7 +3137,9 @@ js_EmitFunctionBytecode(JSContext *cx, JSCodeGenerator *cg, JSParseNode *body)
         /* JSOP_GENERATOR must be the first instruction. */
         CG_SWITCH_TO_PROLOG(cg);
         JS_ASSERT(CG_NEXT(cg) == CG_BASE(cg));
-        if (js_Emit1(cx, cg, JSOP_GENERATOR) < 0)
+        if (js_Emit1(cx, cg,
+                     (cg->treeContext.flags & TCF_FUN_IS_ASYNC)
+                     ? JSOP_ASYNC : JSOP_GENERATOR) < 0)
             return JS_FALSE;
         CG_SWITCH_TO_MAIN(cg);
     }
@@ -5220,8 +5222,17 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
             if (js_Emit1(cx, cg, JSOP_PUSH) < 0)
                 return JS_FALSE;
         }
-        if (js_Emit1(cx, cg, JSOP_YIELD) < 0)
+        if (pn->pn_op == JSOP_ASYNCRETURN) {
+            if (js_Emit1(cx, cg, JSOP_ASYNCRETURN) < 0 ||
+                js_Emit1(cx, cg, JSOP_POP) < 0) {
+                return JS_FALSE;
+            }
+            break;
+        }
+        if (js_Emit1(cx, cg, (pn->pn_op == JSOP_AWAIT)
+                             ? JSOP_AWAIT : JSOP_YIELD) < 0) {
             return JS_FALSE;
+        }
         break;
 #endif
 

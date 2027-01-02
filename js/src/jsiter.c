@@ -1824,3 +1824,78 @@ js_SuperSet(JSContext *cx, JSStackFrame *fp, jsval basev, jsval keyv,
         return JS_TRUE;
     return js_InternalCall(cx, fp->thisp, setter, 1, &value, &v);
 }
+
+/*
+ * Async functions.  The body is a generator that yields what it awaits, and
+ * {"%ret": value} for "return value"; closing it then runs finally blocks.
+ * The driver is kept on the global object.
+ */
+static const char asyncDriverSource[] =
+    "var P = Promise;"
+    "return new P(function (res, rej) {"
+    "  function step(m, a) {"
+    "    var y;"
+    "    try {"
+    "      y = g[m](a);"
+    "      if (y !== null && typeof y == 'object' &&"
+    "          Object.prototype.hasOwnProperty.call(y, '%ret')) {"
+    "        g.close();"
+    "        res(y['%ret']);"
+    "        return;"
+    "      }"
+    "      P.resolve(y).then(function (v) { step('send', v); },"
+    "                        function (e) { step('throw', e); });"
+    "    } catch (e) {"
+    "      if (e === StopIteration) res(void 0); else rej(e);"
+    "    }"
+    "  }"
+    "  step('send', void 0);"
+    "});";
+
+#define ASYNC_DRIVER_NAME "%async"
+
+JSBool
+js_RunAsync(JSContext *cx, JSObject *generator, jsval *rvalp)
+{
+    static const char *const argNames[] = { "g" };
+    JSObject *global, *parent;
+    JSFunction *fun;
+    jsval driver, arg;
+
+    /* Root the generator while the driver is looked up or compiled. */
+    arg = *rvalp = OBJECT_TO_JSVAL(generator);
+
+    global = cx->fp->scopeChain;
+    while ((parent = OBJ_GET_PARENT(cx, global)) != NULL)
+        global = parent;
+
+    if (!JS_GetProperty(cx, global, ASYNC_DRIVER_NAME, &driver))
+        return JS_FALSE;
+    if (JSVAL_IS_VOID(driver)) {
+        fun = JS_CompileFunction(cx, global, NULL, 1,
+                                 (const char **) argNames, asyncDriverSource,
+                                 strlen(asyncDriverSource), "async", 1);
+        if (!fun)
+            return JS_FALSE;
+        driver = OBJECT_TO_JSVAL(JS_GetFunctionObject(fun));
+        if (!JS_DefineProperty(cx, global, ASYNC_DRIVER_NAME, driver,
+                               NULL, NULL, 0)) {
+            return JS_FALSE;
+        }
+    }
+    return js_InternalCall(cx, global, driver, 1, &arg, rvalp);
+}
+
+JSBool
+js_MarkAsyncResult(JSContext *cx, jsval *vp)
+{
+    JSObject *obj;
+
+    obj = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!obj || !JS_DefineProperty(cx, obj, "%ret", *vp, NULL, NULL,
+                                   JSPROP_ENUMERATE)) {
+        return JS_FALSE;
+    }
+    *vp = OBJECT_TO_JSVAL(obj);
+    return JS_TRUE;
+}
