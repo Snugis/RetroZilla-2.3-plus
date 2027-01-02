@@ -687,6 +687,22 @@ static void RZScaleCalcValue(nsCSSValue& aValue, float aFactor)
 //----------------------------------------------------------------------
 
 // Your basic top-down recursive descent style parser
+// A declaration that says something about a mask. Pages often put the
+// background-color of an icon in one rule with mask-size, and the mask-image
+// of the particular icon in another.
+static PRBool
+RZIsMaskProperty(const nsAString& aName)
+{
+  nsAutoString name(aName);
+  ToLowerCase(name);
+  if (StringBeginsWith(name, NS_LITERAL_STRING("-webkit-")))
+    name.Cut(0, 8);
+  return name.EqualsLiteral("mask") || name.EqualsLiteral("mask-image") ||
+         name.EqualsLiteral("mask-size") ||
+         name.EqualsLiteral("mask-repeat") ||
+         name.EqualsLiteral("mask-position");
+}
+
 class CSSParserImpl : public nsICSSParser,
                       public nsICSSParser_MOZILLA_1_8_BRANCH {
 public:
@@ -4432,10 +4448,7 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     return PR_FALSE;
   }
 
-  if (propertyName.Equals(NS_LITERAL_STRING("mask-image"),
-                          nsCaseInsensitiveStringComparator()) ||
-      propertyName.Equals(NS_LITERAL_STRING("-webkit-mask-image"),
-                          nsCaseInsensitiveStringComparator())) {
+  if (RZIsMaskProperty(propertyName)) {
     if (GetToken(aErrorCode, PR_TRUE)) {
       if (!(eCSSToken_Ident == mToken.mType &&
             mToken.mIdent.LowerCaseEqualsLiteral("none")))
@@ -8038,9 +8051,7 @@ CSSParserImpl::ParseVarDeclaration(nsresult& aErrorCode,
 {
   nsAutoString value(aRaw);
   RZTrim(value);
-  if ((aName.LowerCaseEqualsLiteral("mask-image") ||
-       aName.LowerCaseEqualsLiteral("-webkit-mask-image")) &&
-      !value.LowerCaseEqualsLiteral("none")) {
+  if (RZIsMaskProperty(aName) && !value.LowerCaseEqualsLiteral("none")) {
     mSawMaskImage = PR_TRUE;
   }
 
