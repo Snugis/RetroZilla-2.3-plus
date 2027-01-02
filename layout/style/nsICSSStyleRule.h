@@ -124,6 +124,22 @@ private:
   nsAttrSelector& operator=(const nsAttrSelector& aCopy); 
 };
 
+struct nsCSSSelectorList;
+
+// :is(), :where() and :not() with a list of (possibly complex) selectors
+struct nsPseudoSelectorArg {
+  nsPseudoSelectorArg(void);
+  ~nsPseudoSelectorArg(void);
+
+  nsPseudoSelectorArg* Clone(void) const;
+  PRInt32 CalcWeight(void) const;
+
+  PRBool mNegated;                // :not
+  PRBool mZeroWeight;             // :where
+  nsCSSSelectorList* mSelectors;  // null: no selector can match
+  nsPseudoSelectorArg* mNext;
+};
+
 struct nsCSSSelector {
 public:
   nsCSSSelector(void);
@@ -143,6 +159,7 @@ public:
   void AddAttribute(PRInt32 aNameSpace, const nsString& aAttr, PRUint8 aFunc, 
                     const nsString& aValue, PRBool aCaseSensitive);
   void SetOperator(PRUnichar aOperator);
+  void AddArg(nsPseudoSelectorArg* aArg);  // takes ownership
 
   PRInt32 CalcWeight(void) const;
 
@@ -169,6 +186,7 @@ public:
   nsCSSSelector*  mNegations;
 
   nsCSSSelector*  mNext;
+  nsPseudoSelectorArg* mArgs;
 private: 
   // These are not supported and are not implemented! 
   nsCSSSelector(const nsCSSSelector& aCopy);

@@ -3275,6 +3275,9 @@ static PRBool MatchNth(nsIContent* aParent, nsIContent* aContent,
 // separate notifications then we might determine the style is not
 // state-dependent when it really is (e.g., determining that a
 // :hover:active rule no longer matches when both states are unset).
+static PRBool SelectorArgsMatch(RuleProcessorData& aData,
+                                nsPseudoSelectorArg* aArg);
+
 static PRBool SelectorMatches(RuleProcessorData &data,
                               nsCSSSelector* aSelector,
                               PRInt32 aStateMask, // states NOT to test
@@ -3731,6 +3734,12 @@ static PRBool SelectorMatches(RuleProcessorData &data,
     result = SelectorMatches(data, aSelector->mNegations, aStateMask,
                              aAttribute, aNegationIndex+1);
   }
+  // :is(), :where(), :not(list).  While looking for state or attribute
+  // dependencies they are assumed to match: the selectors inside them are
+  // tracked on their own (see AddSelectorDependencies).
+  if (result && aSelector->mArgs && !aStateMask && !aAttribute) {
+    result = SelectorArgsMatch(data, aSelector->mArgs);
+  }
   return result;
 }
 
@@ -3829,6 +3838,23 @@ static PRBool SelectorMatchesTree(RuleProcessorData& aPrevData,
     prevdata = data;
   }
   return PR_TRUE; // all the selectors matched.
+}
+
+static PRBool SelectorArgsMatch(RuleProcessorData& aData,
+                                nsPseudoSelectorArg* aArg)
+{
+  for (; aArg; aArg = aArg->mNext) {
+    PRBool matched = PR_FALSE;
+    for (nsCSSSelectorList* list = aArg->mSelectors;
+         list && !matched; list = list->mNext) {
+      nsCSSSelector* subject = list->mSelectors;
+      matched = SelectorMatches(aData, subject, 0, nsnull, 0) &&
+                (!subject->mNext || SelectorMatchesTree(aData, subject->mNext));
+    }
+    if (matched == aArg->mNegated)
+      return PR_FALSE;
+  }
+  return PR_TRUE;
 }
 
 // Returns true if aContent matches any of the selectors in aSelectorList.
@@ -4149,6 +4175,66 @@ PRBool IsStateSelector(nsCSSSelector& aSelector)
   return PR_FALSE;
 }
 
+// Records that a change of the states, ID, classes or attributes tested by
+// |aTest| may change whether |aSelector| matches.
+static PRBool AddSelectorDependencies(RuleCascadeData* cascade,
+                                      nsCSSSelector* aSelector,
+                                      nsCSSSelector* aTest)
+{
+  nsVoidArray* stateArray = &cascade->mStateSelectors;
+  nsVoidArray* classArray = &cascade->mClassSelectors;
+  nsVoidArray* idArray = &cascade->mIDSelectors;
+
+  // It's worth noting that this loop over negations isn't quite
+  // optimal for two reasons.  One, we could add something to one of
+  // these lists twice, which means we'll check it twice, but I don't
+  // think that's worth worrying about.   (We do the same for multiple
+  // attribute selectors on the same attribute.)  Two, we don't really
+  // need to check negations past the first in the current
+  // implementation (and they're rare as well), but that might change
+  // in the future if :not() is extended. 
+  for (nsCSSSelector* negation = aTest; negation;
+       negation = negation->mNegations) {
+    // Build mStateSelectors.
+    if (IsStateSelector(*negation))
+      stateArray->AppendElement(aSelector);
+
+    // Build mIDSelectors
+    if (negation->mIDList) {
+      idArray->AppendElement(aSelector);
+    }
+    
+    // Build mClassSelectors
+    if (negation->mClassList) {
+      classArray->AppendElement(aSelector);
+    }
+
+    // Build mAttributeSelectors.
+    for (nsAttrSelector *attr = negation->mAttrList; attr;
+         attr = attr->mNext) {
+      nsVoidArray *array = cascade->AttributeListFor(attr->mAttr);
+      if (!array)
+        return PR_FALSE;
+      array->AppendElement(aSelector);
+    }
+  }
+
+  // Selectors inside :is(), :where() and :not(): each compound is tracked by
+  // itself (it may test an ancestor or sibling), and for the subject of the
+  // rule selector as well.
+  for (nsPseudoSelectorArg* arg = aTest->mArgs; arg; arg = arg->mNext) {
+    for (nsCSSSelectorList* list = arg->mSelectors; list; list = list->mNext) {
+      for (nsCSSSelector* inner = list->mSelectors; inner;
+           inner = inner->mNext) {
+        if (!AddSelectorDependencies(cascade, inner, inner) ||
+            !AddSelectorDependencies(cascade, aSelector, inner))
+          return PR_FALSE;
+      }
+    }
+  }
+  return PR_TRUE;
+}
+
 PR_STATIC_CALLBACK(PRBool)
 AddRule(void* aRuleInfo, void* aCascade)
 {
@@ -4158,45 +4244,10 @@ AddRule(void* aRuleInfo, void* aCascade)
   // Build the rule hash.
   cascade->mRuleHash.PrependRule(ruleInfo);
 
-  nsVoidArray* stateArray = &cascade->mStateSelectors;
-  nsVoidArray* classArray = &cascade->mClassSelectors;
-  nsVoidArray* idArray = &cascade->mIDSelectors;
-  
   for (nsCSSSelector* selector = ruleInfo->mSelector;
            selector; selector = selector->mNext) {
-    // It's worth noting that this loop over negations isn't quite
-    // optimal for two reasons.  One, we could add something to one of
-    // these lists twice, which means we'll check it twice, but I don't
-    // think that's worth worrying about.   (We do the same for multiple
-    // attribute selectors on the same attribute.)  Two, we don't really
-    // need to check negations past the first in the current
-    // implementation (and they're rare as well), but that might change
-    // in the future if :not() is extended. 
-    for (nsCSSSelector* negation = selector; negation;
-         negation = negation->mNegations) {
-      // Build mStateSelectors.
-      if (IsStateSelector(*negation))
-        stateArray->AppendElement(selector);
-
-      // Build mIDSelectors
-      if (negation->mIDList) {
-        idArray->AppendElement(selector);
-      }
-      
-      // Build mClassSelectors
-      if (negation->mClassList) {
-        classArray->AppendElement(selector);
-      }
-
-      // Build mAttributeSelectors.
-      for (nsAttrSelector *attr = negation->mAttrList; attr;
-           attr = attr->mNext) {
-        nsVoidArray *array = cascade->AttributeListFor(attr->mAttr);
-        if (!array)
-          return PR_FALSE;
-        array->AppendElement(selector);
-      }
-    }
+    if (!AddSelectorDependencies(cascade, selector, selector))
+      return PR_FALSE;
   }
 
   return PR_TRUE;

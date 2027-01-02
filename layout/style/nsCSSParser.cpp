@@ -524,6 +524,379 @@ static void RZSubstituteVarsInText(const nsAString& aIn, nsAutoString& aOut)
 }
 
 //----------------------------------------------------------------------
+// @layer, @supports and @media nested in @media are resolved on the sheet
+// text before it is parsed: this engine skips unknown at-rules together with
+// their contents, and its group rules cannot contain at-rules.  The layers'
+// priority is not implemented; their rules cascade in source order.
+
+// Position past the bracket matching the one at aPos, or aEnd.
+static PRUint32 RZSkipBlock(const PRUnichar* aStr, PRUint32 aEnd, PRUint32 aPos)
+{
+  PRInt32 depth = 0;
+  PRUint32 i = aPos;
+  while (i < aEnd) {
+    PRUnichar c = aStr[i];
+    if (c == '/' && i + 1 < aEnd && aStr[i + 1] == '*') {
+      i = RZSkipComment(aStr, aEnd, i);
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      i = RZSkipString(aStr, aEnd, i);
+      continue;
+    }
+    if (c == '\\') {
+      i += 2;
+      continue;
+    }
+    if (c == '(' || c == '{' || c == '[') {
+      ++depth;
+    }
+    else if (c == ')' || c == '}' || c == ']') {
+      if (--depth <= 0)
+        return i + 1;
+    }
+    ++i;
+  }
+  return aEnd;
+}
+
+static PRUint32 RZSkipBlank(const PRUnichar* aStr, PRUint32 aEnd, PRUint32 aPos)
+{
+  while (aPos < aEnd) {
+    if (RZIsSpace(aStr[aPos]))
+      ++aPos;
+    else if (aStr[aPos] == '/' && aPos + 1 < aEnd && aStr[aPos + 1] == '*')
+      aPos = RZSkipComment(aStr, aEnd, aPos);
+    else
+      break;
+  }
+  return aPos;
+}
+
+// Reads an identifier, lower-cased.
+static PRUint32 RZReadWord(const PRUnichar* aStr, PRUint32 aEnd, PRUint32 aPos,
+                           nsString& aWord)
+{
+  aWord.Truncate();
+  while (aPos < aEnd && RZIsIdentChar(aStr[aPos])) {
+    PRUnichar c = aStr[aPos++];
+    if (c >= 'A' && c <= 'Z')
+      c = c - 'A' + 'a';
+    aWord.Append(c);
+  }
+  return aPos;
+}
+
+struct RZSheetContext {
+  nsIURI* sheetURL;
+  nsIURI* baseURL;
+};
+
+static PRBool RZSupportsCondition(const PRUnichar* aStr, PRUint32 aStart,
+                                  PRUint32 aEnd, const RZSheetContext& aContext,
+                                  PRInt32 aDepth);
+
+static PRBool RZSupportsDeclaration(const nsString& aName,
+                                    const nsString& aValue,
+                                    const RZSheetContext& aContext)
+{
+  if (StringBeginsWith(aName, NS_LITERAL_STRING("--")))
+    return PR_TRUE;
+  nsCSSProperty prop = nsCSSProps::LookupProperty(aName);
+  if (eCSSProperty_UNKNOWN == prop || aValue.IsEmpty() || !aContext.baseURL)
+    return PR_FALSE;
+  if (RZHasVarReference(aValue))
+    return PR_TRUE;
+
+  nsCOMPtr<nsICSSParser> parser;
+  NS_NewCSSParser(getter_AddRefs(parser));
+  nsCSSDeclaration* declaration = new nsCSSDeclaration();
+  PRBool changed = PR_FALSE;
+  if (parser && declaration && declaration->InitializeEmpty()) {
+    parser->ParseProperty(prop, aValue, aContext.sheetURL, aContext.baseURL,
+                          declaration, &changed);
+  }
+  if (declaration)
+    declaration->RuleAbort();
+  return changed;
+}
+
+// "(declaration)", "(condition)" or "selector(...)" at aPos
+static PRBool RZSupportsTerm(const PRUnichar* aStr, PRUint32& aPos,
+                             PRUint32 aEnd, const RZSheetContext& aContext,
+                             PRInt32 aDepth)
+{
+  nsAutoString function;
+  PRUint32 open = RZReadWord(aStr, aEnd, aPos, function);
+  if (open >= aEnd || aStr[open] != '(') {
+    aPos = aEnd;
+    return PR_FALSE;
+  }
+  PRUint32 next = RZSkipBlock(aStr, aEnd, open);
+  aPos = next;
+  PRUint32 start = RZSkipBlank(aStr, next, open + 1);
+  PRUint32 end = next > open + 1 && aStr[next - 1] == ')' ? next - 1 : next;
+  if (start >= end)
+    return PR_FALSE;
+
+  if (!function.IsEmpty()) {
+    if (!function.EqualsLiteral("selector"))
+      return PR_FALSE;
+    nsCOMPtr<nsICSSParser> parser;
+    NS_NewCSSParser(getter_AddRefs(parser));
+    nsCSSSelectorList* list = nsnull;
+    PRBool ok = parser &&
+      NS_SUCCEEDED(parser->ParseSelectorString(
+        Substring(aStr + start, aStr + end), aContext.baseURL, &list)) && list;
+    delete list;
+    return ok;
+  }
+
+  nsAutoString word;
+  PRUint32 after = RZReadWord(aStr, end, start, word);
+  if (aStr[start] == '(' ||
+      (word.EqualsLiteral("not") && after < end &&
+       (RZIsSpace(aStr[after]) || aStr[after] == '(')))
+    return RZSupportsCondition(aStr, start, end, aContext, aDepth + 1);
+
+  PRUint32 colon = RZSkipBlank(aStr, end, after);
+  if (word.IsEmpty() || colon >= end || aStr[colon] != ':')
+    return PR_FALSE;
+  nsAutoString value;
+  value.Append(aStr + colon + 1, end - colon - 1);
+  PRInt32 important = value.RFindChar('!');
+  if (important != kNotFound)
+    value.Truncate(important);
+  RZTrim(value);
+  return RZSupportsDeclaration(word, value, aContext);
+}
+
+static PRBool RZSupportsCondition(const PRUnichar* aStr, PRUint32 aStart,
+                                  PRUint32 aEnd, const RZSheetContext& aContext,
+                                  PRInt32 aDepth)
+{
+  if (aDepth > 16)
+    return PR_FALSE;
+  PRUint32 pos = RZSkipBlank(aStr, aEnd, aStart);
+  nsAutoString word;
+  PRUint32 after = RZReadWord(aStr, aEnd, pos, word);
+  if (word.EqualsLiteral("not")) {
+    pos = RZSkipBlank(aStr, aEnd, after);
+    return !RZSupportsTerm(aStr, pos, aEnd, aContext, aDepth);
+  }
+
+  PRBool result = RZSupportsTerm(aStr, pos, aEnd, aContext, aDepth);
+  for (;;) {
+    pos = RZSkipBlank(aStr, aEnd, pos);
+    if (pos >= aEnd)
+      return result;
+    pos = RZSkipBlank(aStr, aEnd, RZReadWord(aStr, aEnd, pos, word));
+    PRBool isAnd = word.EqualsLiteral("and");
+    if (!isAnd && !word.EqualsLiteral("or"))
+      return PR_FALSE;
+    PRBool term = RZSupportsTerm(aStr, pos, aEnd, aContext, aDepth);
+    result = isAnd ? (result && term) : (result || term);
+  }
+}
+
+// Splits one media query into its type and its "(...) and (...)" part.
+// Returns false if it can never apply on screen.
+static PRBool RZSplitMediaQuery(const nsString& aQuery, nsString& aType,
+                                nsString& aRest)
+{
+  nsAutoString query(aQuery);
+  RZTrim(query);
+  aType.Truncate();
+  aRest.Truncate();
+  if (StringBeginsWith(query, NS_LITERAL_STRING("not ")))
+    return query.EqualsLiteral("not print");
+  if (StringBeginsWith(query, NS_LITERAL_STRING("only "))) {
+    query.Cut(0, 5);
+    RZTrim(query);
+  }
+  PRUint32 i = 0;
+  while (i < query.Length() && RZIsIdentChar(query.CharAt(i)))
+    ++i;
+  aType = Substring(query, 0, i);
+  aRest = Substring(query, i, query.Length() - i);
+  RZTrim(aRest);
+  if (!aType.IsEmpty() && StringBeginsWith(aRest, NS_LITERAL_STRING("and"))) {
+    aRest.Cut(0, 3);
+    RZTrim(aRest);
+  }
+  if (aType.EqualsLiteral("all"))
+    aType.Truncate();
+  return PR_TRUE;
+}
+
+static void RZNextMediaQuery(const nsString& aList, PRInt32& aFrom,
+                             nsString& aQuery)
+{
+  PRInt32 comma = aList.FindChar(',', aFrom);
+  if (comma == kNotFound)
+    comma = aList.Length();
+  aQuery = Substring(aList, aFrom, comma - aFrom);
+  aFrom = comma + 1;
+}
+
+// The media list that applies when both aOuter and aInner do.
+static PRBool RZCombineMedia(const nsString& aOuter, const nsString& aInner,
+                             nsString& aResult)
+{
+  aResult.Truncate();
+  for (PRInt32 i = 0; i < PRInt32(aOuter.Length()); ) {
+    nsAutoString outer, outerType, outerRest;
+    RZNextMediaQuery(aOuter, i, outer);
+    if (!RZSplitMediaQuery(outer, outerType, outerRest))
+      continue;
+    for (PRInt32 j = 0; j < PRInt32(aInner.Length()); ) {
+      nsAutoString inner, type, rest;
+      RZNextMediaQuery(aInner, j, inner);
+      if (!RZSplitMediaQuery(inner, type, rest))
+        continue;
+      if (!outerType.IsEmpty() && !type.IsEmpty() && !outerType.Equals(type))
+        continue;
+      nsAutoString query(type.IsEmpty() ? outerType : type);
+      if (!outerRest.IsEmpty()) {
+        if (!query.IsEmpty())
+          query.AppendLiteral(" and ");
+        query.Append(outerRest);
+      }
+      if (!rest.IsEmpty()) {
+        if (!query.IsEmpty())
+          query.AppendLiteral(" and ");
+        query.Append(rest);
+      }
+      if (query.IsEmpty())
+        query.AssignLiteral("all");
+      if (!aResult.IsEmpty())
+        aResult.AppendLiteral(", ");
+      aResult.Append(query);
+    }
+  }
+  return !aResult.IsEmpty();
+}
+
+// Appends the pending rules of the condition aMedia to the output.
+static void RZFlushRules(const nsString& aMedia, nsString& aRules,
+                         nsString& aOut)
+{
+  if (aRules.IsEmpty())
+    return;
+  if (aMedia.IsEmpty()) {
+    aOut.Append(aRules);
+  }
+  else {
+    aOut.AppendLiteral("@media ");
+    aOut.Append(aMedia);
+    aOut.AppendLiteral(" {\n");
+    aOut.Append(aRules);
+    aOut.AppendLiteral("}\n");
+  }
+  aRules.Truncate();
+}
+
+static void RZFlattenRules(const PRUnichar* aStr, PRUint32 aStart,
+                           PRUint32 aEnd, const nsString& aMedia,
+                           nsString& aRules, nsString& aOut,
+                           const RZSheetContext& aContext, PRInt32 aDepth)
+{
+  PRUint32 i = aStart;
+  while (aDepth < 32) {
+    i = RZSkipBlank(aStr, aEnd, i);
+    if (i >= aEnd)
+      break;
+
+    nsAutoString atRule;
+    if (aStr[i] == '@')
+      RZReadWord(aStr, aEnd, i + 1, atRule);
+
+    // Find the "{" of the statement's block, or the ";" ending an at-rule.
+    PRUint32 j = i;
+    while (j < aEnd) {
+      PRUnichar c = aStr[j];
+      if (c == '/' && j + 1 < aEnd && aStr[j + 1] == '*') {
+        j = RZSkipComment(aStr, aEnd, j);
+        continue;
+      }
+      if (c == '"' || c == '\'') {
+        j = RZSkipString(aStr, aEnd, j);
+        continue;
+      }
+      if (c == '\\') {
+        j += 2;
+        continue;
+      }
+      if (c == '(' || c == '[') {
+        j = RZSkipBlock(aStr, aEnd, j);
+        continue;
+      }
+      if (c == '{' || (c == ';' && !atRule.IsEmpty()))
+        break;
+      ++j;
+    }
+
+    if (j >= aEnd) {
+      aRules.Append(aStr + i, aEnd - i);
+      break;
+    }
+    if (aStr[j] == ';') {
+      if (!atRule.EqualsLiteral("layer")) {
+        aRules.Append(aStr + i, j + 1 - i);
+        aRules.Append(PRUnichar('\n'));
+      }
+      i = j + 1;
+      continue;
+    }
+
+    PRUint32 next = RZSkipBlock(aStr, aEnd, j);
+    PRUint32 bodyEnd = next > j + 1 && aStr[next - 1] == '}' ? next - 1 : next;
+    if (atRule.EqualsLiteral("layer")) {
+      RZFlattenRules(aStr, j + 1, bodyEnd, aMedia, aRules, aOut, aContext,
+                     aDepth + 1);
+    }
+    else if (atRule.EqualsLiteral("supports")) {
+      if (RZSupportsCondition(aStr, i + 9, j, aContext, 0))
+        RZFlattenRules(aStr, j + 1, bodyEnd, aMedia, aRules, aOut, aContext,
+                       aDepth + 1);
+    }
+    else if (atRule.EqualsLiteral("media")) {
+      nsAutoString inner;
+      RZNormalize(aStr, i + 6, j, PR_TRUE, inner);
+      nsAutoString media(inner);
+      if (aMedia.IsEmpty() || RZCombineMedia(aMedia, inner, media)) {
+        RZFlushRules(aMedia, aRules, aOut);
+        nsAutoString rules;
+        RZFlattenRules(aStr, j + 1, bodyEnd, media, rules, aOut, aContext,
+                       aDepth + 1);
+        RZFlushRules(media, rules, aOut);
+      }
+    }
+    else {
+      aRules.Append(aStr + i, next - i);
+      aRules.Append(PRUnichar('\n'));
+    }
+    i = next;
+  }
+}
+
+static void RZFlattenGroupRules(const nsString& aText, nsIURI* aSheetURL,
+                                nsIURI* aBaseURL, nsString& aOut)
+{
+  if (aText.FindChar('@') == kNotFound) {
+    aOut = aText;
+    return;
+  }
+  RZSheetContext context = { aSheetURL, aBaseURL };
+  nsAutoString none, rules;
+  aOut.Truncate();
+  nsPromiseFlatString flat(aText);
+  RZFlattenRules(flat.get(), 0, flat.Length(), none, rules, aOut, context, 0);
+  RZFlushRules(none, rules, aOut);
+}
+
+
+//----------------------------------------------------------------------
 // One value inside a calc() expression: either a plain number (used as a
 // factor) or a length / percentage together with the sign of its term.
 
@@ -670,6 +1043,8 @@ protected:
   PRBool GatherMedia(nsresult& aErrorCode, nsMediaList* aMedia,
                      PRUnichar aStopSymbol);
   PRBool ParseMediaExpression(nsresult& aErrorCode, nsMediaQuery* aQuery);
+  PRBool ReadMediaComparison(nsresult& aErrorCode, PRInt32& aDirection,
+                             PRBool& aInclusive);
   PRBool ProcessImport(nsresult& aErrorCode,
                        const nsString& aURLSpec,
                        nsMediaList* aMedia,
@@ -725,9 +1100,10 @@ protected:
                                            nsIAtom*       aPseudoClass,
                                            nsresult&      aErrorCode);
 
-  nsSelectorParsingStatus ParseNegatedSimpleSelector(PRInt32&       aDataMask,
-                                                     nsCSSSelector& aSelector,
-                                                     nsresult&      aErrorCode);
+  nsSelectorParsingStatus ParseSelectorArgument(PRInt32&       aDataMask,
+                                                nsCSSSelector& aSelector,
+                                                const nsString& aName,
+                                                nsresult&      aErrorCode);
 
   nsSelectorParsingStatus ParseSelector(nsresult&      aErrorCode,
                                         nsCSSSelector& aSelectorResult);
@@ -1199,9 +1575,11 @@ CSSParserImpl::Parse(nsIUnicharInputStream* aInput,
       gRZCustomPropsHost = host;
     }
   }
-  RZCollectCustomProps(sheetText);
+  nsAutoString sheetTextFlat;
+  RZFlattenGroupRules(sheetText, aSheetURI, aBaseURI, sheetTextFlat);
+  RZCollectCustomProps(sheetTextFlat);
   nsAutoString sheetTextExpanded;
-  RZSubstituteVarsInText(sheetText, sheetTextExpanded);
+  RZSubstituteVarsInText(sheetTextFlat, sheetTextExpanded);
 
   nsresult result = InitScanner(sheetTextExpanded, aSheetURI, aLineNumber, aBaseURI);
   if (! NS_SUCCEEDED(result)) {
@@ -1868,15 +2246,127 @@ PRBool CSSParserImpl::GatherURL(nsresult& aErrorCode, nsString& aURL)
  * consumed.  Lengths are converted to CSS pixels (1em is the initial font
  * size, 16px), resolutions to dpi.
  */
+static PRBool RZMediaValue(nsCSSToken& aToken, float& aValue)
+{
+  if (eCSSToken_Number == aToken.mType) {
+    // Unitless numbers: color/monochrome in bits.
+    aValue = aToken.mNumber;
+    return PR_TRUE;
+  }
+  if (eCSSToken_Dimension != aToken.mType)
+    return PR_FALSE;
+
+  nsAutoString unit(aToken.mIdent);
+  ToLowerCase(unit);
+  float factor;
+  if (unit.EqualsLiteral("px") || unit.EqualsLiteral("dpi"))
+    factor = 1.0f;
+  else if (unit.EqualsLiteral("em") || unit.EqualsLiteral("rem") ||
+           unit.EqualsLiteral("pc"))
+    factor = 16.0f;
+  else if (unit.EqualsLiteral("ex"))
+    factor = 8.0f;
+  else if (unit.EqualsLiteral("in") || unit.EqualsLiteral("dppx"))
+    factor = 96.0f;
+  else if (unit.EqualsLiteral("cm"))
+    factor = 96.0f / 2.54f;
+  else if (unit.EqualsLiteral("mm"))
+    factor = 96.0f / 25.4f;
+  else if (unit.EqualsLiteral("pt"))
+    factor = 96.0f / 72.0f;
+  else if (unit.EqualsLiteral("dpcm"))
+    factor = 2.54f;
+  else
+    return PR_FALSE;
+  aValue = aToken.mNumber * factor;
+  return PR_TRUE;
+}
+
+// A range comparison starting at the current token: "<", "<=", ">", ">=", "=".
+// aDirection is -1 for "less", 1 for "greater", 0 for "equal".
+PRBool
+CSSParserImpl::ReadMediaComparison(nsresult& aErrorCode, PRInt32& aDirection,
+                                   PRBool& aInclusive)
+{
+  if (mToken.IsSymbol('='))
+    aDirection = 0;
+  else if (mToken.IsSymbol('<'))
+    aDirection = -1;
+  else if (mToken.IsSymbol('>'))
+    aDirection = 1;
+  else
+    return PR_FALSE;
+  aInclusive = (0 == aDirection);
+  if (aDirection && GetToken(aErrorCode, PR_FALSE)) {
+    if (mToken.IsSymbol('='))
+      aInclusive = PR_TRUE;
+    else
+      UngetToken();
+  }
+  return PR_TRUE;
+}
+
+// "feature > value" is stored as min-feature, "feature < value" as
+// max-feature; strict comparisons move the bound by a fraction of a pixel.
+static PRBool RZAddMediaRange(nsMediaQuery* aQuery, const nsString& aFeature,
+                              PRInt32 aDirection, PRBool aInclusive,
+                              float aValue)
+{
+  nsAutoString name;
+  if (aDirection > 0) {
+    name.AssignLiteral("min-");
+    if (!aInclusive)
+      aValue += 0.02f;
+  }
+  else if (aDirection < 0) {
+    name.AssignLiteral("max-");
+    if (!aInclusive)
+      aValue -= 0.02f;
+  }
+  name.Append(aFeature);
+
+  nsMediaExpression expr;
+  expr.mFeature = do_GetAtom(name);
+  expr.mHasValue = PR_TRUE;
+  expr.mValue = aValue;
+  return expr.mFeature && aQuery->mExpressions.AppendElement(expr);
+}
+
 PRBool
 CSSParserImpl::ParseMediaExpression(nsresult& aErrorCode, nsMediaQuery* aQuery)
 {
   if (!GetToken(aErrorCode, PR_TRUE)) {
     return PR_FALSE;
   }
+
+  PRInt32 direction;
+  PRBool inclusive;
+  float value = 0.0f;
+
   if (eCSSToken_Ident != mToken.mType) {
-    UngetToken();
-    return PR_FALSE;
+    // "(400px <= width)" or "(400px <= width < 800px)"
+    if (!RZMediaValue(mToken, value)) {
+      UngetToken();
+      return PR_FALSE;
+    }
+    if (!GetToken(aErrorCode, PR_TRUE) ||
+        !ReadMediaComparison(aErrorCode, direction, inclusive) ||
+        !GetToken(aErrorCode, PR_TRUE) || eCSSToken_Ident != mToken.mType) {
+      return PR_FALSE;
+    }
+    nsAutoString name(mToken.mIdent);
+    ToLowerCase(name);
+    if (!RZAddMediaRange(aQuery, name, -direction, inclusive, value) ||
+        !GetToken(aErrorCode, PR_TRUE)) {
+      return PR_FALSE;
+    }
+    if (mToken.IsSymbol(')')) {
+      return PR_TRUE;
+    }
+    return ReadMediaComparison(aErrorCode, direction, inclusive) &&
+           GetToken(aErrorCode, PR_TRUE) && RZMediaValue(mToken, value) &&
+           RZAddMediaRange(aQuery, name, direction, inclusive, value) &&
+           GetToken(aErrorCode, PR_TRUE) && mToken.IsSymbol(')');
   }
 
   nsAutoString feature(mToken.mIdent);
@@ -1898,46 +2388,7 @@ CSSParserImpl::ParseMediaExpression(nsresult& aErrorCode, nsMediaQuery* aQuery)
     expr.mHasValue = PR_FALSE;
   }
   else if (mToken.IsSymbol(':')) {
-    if (!GetToken(aErrorCode, PR_TRUE)) {
-      return PR_FALSE;
-    }
-
-    float value = 0.0f;
-    PRBool ok = PR_FALSE;
-    if (eCSSToken_Number == mToken.mType) {
-      // Unitless numbers: color/monochrome in bits.
-      value = mToken.mNumber;
-      ok = PR_TRUE;
-    }
-    else if (eCSSToken_Dimension == mToken.mType) {
-      nsAutoString unit(mToken.mIdent);
-      ToLowerCase(unit);
-      if (unit.EqualsLiteral("px")) {
-        value = mToken.mNumber;                       ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("em")) {
-        value = mToken.mNumber * 16.0f;               ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("ex")) {
-        value = mToken.mNumber * 8.0f;                ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("in")) {
-        value = mToken.mNumber * 96.0f;               ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("cm")) {
-        value = mToken.mNumber * (96.0f / 2.54f);     ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("mm")) {
-        value = mToken.mNumber * (96.0f / 25.4f);     ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("pt")) {
-        value = mToken.mNumber * (96.0f / 72.0f);     ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("pc")) {
-        value = mToken.mNumber * 16.0f;               ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("dpi")) {
-        value = mToken.mNumber;                       ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("dpcm")) {
-        value = mToken.mNumber * 2.54f;               ok = PR_TRUE;
-      } else if (unit.EqualsLiteral("dppx")) {
-        value = mToken.mNumber * 96.0f;               ok = PR_TRUE;
-      }
-    }
-
-    if (!ok) {
+    if (!GetToken(aErrorCode, PR_TRUE) || !RZMediaValue(mToken, value)) {
       return PR_FALSE;
     }
 
@@ -1949,7 +2400,11 @@ CSSParserImpl::ParseMediaExpression(nsresult& aErrorCode, nsMediaQuery* aQuery)
     }
   }
   else {
-    return PR_FALSE;
+    // "(width >= 400px)"
+    return ReadMediaComparison(aErrorCode, direction, inclusive) &&
+           GetToken(aErrorCode, PR_TRUE) && RZMediaValue(mToken, value) &&
+           RZAddMediaRange(aQuery, feature, direction, inclusive, value) &&
+           GetToken(aErrorCode, PR_TRUE) && mToken.IsSymbol(')');
   }
 
   if (!aQuery->mExpressions.AppendElement(expr)) {
@@ -2624,6 +3079,7 @@ static PRBool IsSinglePseudoClass(const nsCSSSelector& aSelector)
                 (aSelector.mClassList == nsnull) &&
                 (aSelector.mAttrList == nsnull) &&
                 (aSelector.mNegations == nsnull) &&
+                (aSelector.mArgs == nsnull) &&
                 (aSelector.mPseudoClassList != nsnull) &&
                 (aSelector.mPseudoClassList->mNext == nsnull));
 }
@@ -3215,6 +3671,12 @@ CSSParserImpl::ParsePseudoSelector(PRInt32&       aDataMask,
   ToLowerCase(buffer);
   nsCOMPtr<nsIAtom> pseudo = do_GetAtom(buffer);
 
+  if (!parsingPseudoElement && eCSSToken_Function == mToken.mType &&
+      (nsCSSPseudoClasses::notPseudo == pseudo ||
+       buffer.EqualsLiteral(":is") || buffer.EqualsLiteral(":where"))) {
+    return ParseSelectorArgument(aDataMask, aSelector, buffer, aErrorCode);
+  }
+
   // stash away some info about this pseudo so we only have to get it once.
   PRBool isTreePseudo = PR_FALSE;
 #ifdef MOZ_XUL
@@ -3259,20 +3721,7 @@ CSSParserImpl::ParsePseudoSelector(PRInt32&       aDataMask,
     return eSelectorParsingStatus_Error;
   }
 
-  if (nsCSSPseudoClasses::notPseudo == pseudo) {
-    if (aIsNegated) { // :not() can't be itself negated
-      REPORT_UNEXPECTED_TOKEN(PEPseudoSelDoubleNot);
-      UngetToken();
-      return eSelectorParsingStatus_Error;
-    }
-    // CSS 3 Negation pseudo-class takes one simple selector as argument
-    nsSelectorParsingStatus parsingStatus =
-      ParseNegatedSimpleSelector(aDataMask, aSelector, aErrorCode);
-    if (eSelectorParsingStatus_Continue != parsingStatus) {
-      return parsingStatus;
-    }
-  }    
-  else if (!parsingPseudoElement &&
+  if (!parsingPseudoElement &&
            nsCSSPseudoClasses::IsPseudoClass(pseudo)) {
     aDataMask |= SEL_MASK_PCLASS;
     if (nsCSSPseudoClasses::lang == pseudo) {
@@ -3359,71 +3808,100 @@ CSSParserImpl::ParsePseudoSelector(PRInt32&       aDataMask,
 }
 
 //
-// Parse the argument of a negation pseudo-class :not()
+// Parse the argument of :not(), :is() or :where(), a list of selectors.
+// :is() and :where() drop the selectors they do not understand.
 //
 CSSParserImpl::nsSelectorParsingStatus
-CSSParserImpl::ParseNegatedSimpleSelector(PRInt32&       aDataMask,
-                                          nsCSSSelector& aSelector,
-                                          nsresult&      aErrorCode)
+CSSParserImpl::ParseSelectorArgument(PRInt32&       aDataMask,
+                                     nsCSSSelector& aSelector,
+                                     const nsString& aName,
+                                     nsresult&      aErrorCode)
 {
-  // Check if we have the first parenthesis
   if (!ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
     REPORT_UNEXPECTED_TOKEN(PENegationBadArg);
     return eSelectorParsingStatus_Error;
   }
 
-  if (! GetToken(aErrorCode, PR_TRUE)) { // premature eof
-    REPORT_UNEXPECTED_EOF(PENegationEOF);
-    return eSelectorParsingStatus_Error;
-  }
-  if (!aSelector.mNegations) {
-    aSelector.mNegations = new nsCSSSelector();
-    if (!aSelector.mNegations) {
-      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+  PRBool negated = aName.EqualsLiteral(":not");
+  nsCSSSelectorList* head = nsnull;
+  nsCSSSelectorList** tail = &head;
+  for (;;) {
+    nsCSSSelectorList* list = nsnull;
+    PRBool ok = ParseSelectorGroup(aErrorCode, list);
+    nsCSSSelector* sel;
+    for (sel = ok ? list->mSelectors : nsnull; sel; sel = sel->mNext) {
+      if (sel->mTag) {
+        const char* tag;
+        sel->mTag->GetUTF8String(&tag);
+        if (*tag == ':')
+          ok = PR_FALSE;  // no pseudo-elements here
+      }
+      else {
+        // the default namespace does not apply without a type selector
+        sel->mNameSpace = kNameSpaceID_Unknown;
+      }
+    }
+
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      delete list;
+      delete head;
       return eSelectorParsingStatus_Error;
     }
-  }
-  // ID, class and attribute selectors and pseudo-classes are stored in
-  // the first mNegations attached to a selector
-  nsSelectorParsingStatus parsingStatus;
-  if (eCSSToken_ID == mToken.mType) { // #id
-    parsingStatus = ParseIDSelector(aDataMask, *aSelector.mNegations, aErrorCode);
-  }
-  else if (mToken.IsSymbol('.')) {    // .class
-    parsingStatus = ParseClassSelector(aDataMask, *aSelector.mNegations, aErrorCode);
-  }
-  else if (mToken.IsSymbol(':')) {    // :pseudo
-    parsingStatus = ParsePseudoSelector(aDataMask, *aSelector.mNegations, aErrorCode, PR_TRUE);
-  }
-  else if (mToken.IsSymbol('[')) {    // [attribute
-    parsingStatus = ParseAttributeSelector(aDataMask, *aSelector.mNegations, aErrorCode);
-  }
-  else {
-    // then it should be a type element or universal selector
-    nsCSSSelector *newSel = new nsCSSSelector();
-    if (!newSel) {
-      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
-      return eSelectorParsingStatus_Error;
+    if (!mToken.IsSymbol(',') && !mToken.IsSymbol(')'))
+      ok = PR_FALSE;
+
+    if (ok) {
+      *tail = list;
+      tail = &list->mNext;
     }
-    nsCSSSelector* negations = aSelector.mNegations;
-    while (nsnull != negations->mNegations) {
-      negations = negations->mNegations;
+    else {
+      delete list;
+      if (negated) {
+        REPORT_UNEXPECTED_TOKEN(PENegationBadInner);
+        delete head;
+        return eSelectorParsingStatus_Error;
+      }
+      // skip to the next ',' or the closing ')'
+      UngetToken();
+      PRInt32 depth = 0;
+      for (;;) {
+        if (!GetToken(aErrorCode, PR_TRUE)) {
+          delete head;
+          return eSelectorParsingStatus_Error;
+        }
+        if (mToken.IsSymbol('{') || mToken.IsSymbol('}')) {
+          // never run into the declarations
+          UngetToken();
+          delete head;
+          return eSelectorParsingStatus_Error;
+        }
+        if (mToken.IsSymbol('(') || mToken.IsSymbol('[')) {
+          ++depth;
+        }
+        else if (depth > 0) {
+          if (mToken.IsSymbol(')') || mToken.IsSymbol(']'))
+            --depth;
+        }
+        else if (mToken.IsSymbol(',') || mToken.IsSymbol(')')) {
+          break;
+        }
+      }
     }
-    // negated type element selectors and universal selectors are stored after the first
-    // mNegations containing only negated IDs, classes, attributes and pseudo-classes
-    negations->mNegations = newSel;
-    parsingStatus = ParseTypeOrUniversalSelector(aDataMask, *newSel, aErrorCode, PR_TRUE);
-  }
-  if (eSelectorParsingStatus_Error == parsingStatus) {
-    REPORT_UNEXPECTED_TOKEN(PENegationBadInner);
-    return parsingStatus;
-  }
-  // close the parenthesis
-  if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
-    REPORT_UNEXPECTED_TOKEN(PENegationNoClose);
-    return eSelectorParsingStatus_Error;
+    if (mToken.IsSymbol(')'))
+      break;
   }
 
+  nsPseudoSelectorArg* arg = new nsPseudoSelectorArg();
+  if (!arg) {
+    delete head;
+    aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+    return eSelectorParsingStatus_Error;
+  }
+  arg->mNegated = negated;
+  arg->mZeroWeight = aName.EqualsLiteral(":where");
+  arg->mSelectors = head;
+  aSelector.AddArg(arg);
+  aDataMask |= SEL_MASK_PCLASS;
   return eSelectorParsingStatus_Continue;
 }
 

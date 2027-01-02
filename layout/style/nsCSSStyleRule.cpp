@@ -262,6 +262,46 @@ nsAttrSelector::~nsAttrSelector(void)
   NS_IF_DEEP_DELETE(nsAttrSelector, mNext);
 }
 
+// -- nsPseudoSelectorArg -------------------------
+
+nsPseudoSelectorArg::nsPseudoSelectorArg(void)
+  : mNegated(PR_FALSE), mZeroWeight(PR_FALSE), mSelectors(nsnull), mNext(nsnull)
+{
+}
+
+nsPseudoSelectorArg::~nsPseudoSelectorArg(void)
+{
+  delete mSelectors;
+  delete mNext;
+}
+
+nsPseudoSelectorArg* nsPseudoSelectorArg::Clone(void) const
+{
+  nsPseudoSelectorArg* result = new nsPseudoSelectorArg();
+  if (!result)
+    return nsnull;
+  result->mNegated = mNegated;
+  result->mZeroWeight = mZeroWeight;
+  if (mSelectors)
+    result->mSelectors = mSelectors->Clone();
+  if (mNext)
+    result->mNext = mNext->Clone();
+  return result;
+}
+
+// The specificity of the most specific argument, none for :where()
+PRInt32 nsPseudoSelectorArg::CalcWeight(void) const
+{
+  PRInt32 weight = 0;
+  if (!mZeroWeight) {
+    for (nsCSSSelectorList* list = mSelectors; list; list = list->mNext) {
+      if (list->mWeight > weight)
+        weight = list->mWeight;
+    }
+  }
+  return weight;
+}
+
 // -- nsCSSSelector -------------------------------
 
 MOZ_DECL_CTOR_COUNTER(nsCSSSelector)
@@ -274,7 +314,8 @@ nsCSSSelector::nsCSSSelector(void)
     mAttrList(nsnull), 
     mOperator(0),
     mNegations(nsnull),
-    mNext(nsnull)
+    mNext(nsnull),
+    mArgs(nsnull)
 {
   MOZ_COUNT_CTOR(nsCSSSelector);
 }
@@ -293,6 +334,9 @@ nsCSSSelector::Clone(PRBool aDeepNext, PRBool aDeepNegations) const
   NS_IF_CLONE(mClassList);
   NS_IF_CLONE(mPseudoClassList);
   NS_IF_CLONE(mAttrList);
+  if (mArgs) {
+    result->mArgs = mArgs->Clone();
+  }
 
   // No need to worry about multiple levels of recursion since an
   // mNegations can't have an mNext.
@@ -324,10 +368,19 @@ void nsCSSSelector::Reset(void)
   NS_IF_DELETE(mClassList);
   NS_IF_DELETE(mPseudoClassList);
   NS_IF_DELETE(mAttrList);
+  NS_IF_DELETE(mArgs);
   // No need to worry about multiple levels of recursion since an
   // mNegations can't have an mNext.
   NS_IF_DEEP_DELETE(nsCSSSelector, mNegations);
   mOperator = PRUnichar(0);
+}
+
+void nsCSSSelector::AddArg(nsPseudoSelectorArg* aArg)
+{
+  nsPseudoSelectorArg** tail = &mArgs;
+  while (*tail)
+    tail = &(*tail)->mNext;
+  *tail = aArg;
 }
 
 void nsCSSSelector::SetNameSpace(PRInt32 aNameSpace)
@@ -443,6 +496,9 @@ PRInt32 nsCSSSelector::CalcWeight(void) const
   while (nsnull != attr) {
     weight += 0x000100;
     attr = attr->mNext;
+  }
+  for (nsPseudoSelectorArg* arg = mArgs; arg; arg = arg->mNext) {
+    weight += arg->CalcWeight();
   }
   if (nsnull != mNegations) {
     weight += mNegations->CalcWeight();
@@ -670,6 +726,22 @@ void nsCSSSelector::ToStringInternal(nsAString& aString,
       NS_IF_NEGATED_END(aIsNegated, aString)
       list = list->mNext;
     }
+  }
+
+  for (nsPseudoSelectorArg* arg = mArgs; arg; arg = arg->mNext) {
+    if (arg->mNegated) {
+      aString.AppendLiteral(":not(");
+    } else if (arg->mZeroWeight) {
+      aString.AppendLiteral(":where(");
+    } else {
+      aString.AppendLiteral(":is(");
+    }
+    if (arg->mSelectors) {
+      nsAutoString list;
+      arg->mSelectors->ToString(list, aSheet);
+      aString.Append(list);
+    }
+    aString.Append(PRUnichar(')'));
   }
 
   if (mNegations) {

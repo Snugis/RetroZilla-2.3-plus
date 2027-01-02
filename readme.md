@@ -77,6 +77,11 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * logical properties for left-to-right text (`margin-inline-*`, `padding-block-*`,
   `inline-size`, `max-block-size`, `border-inline-start`, `inset-*` and the two-value
   `margin-inline` / `padding-inline` / `margin-block` / `padding-block`)
+* `:is()`, `:where()` and `:not()` with a list of selectors, in style sheets and in the
+  Selectors API
+* `@layer` (the rules apply; layer priority is not implemented, they cascade in source order),
+  `@supports` (property values and `selector()`), `@media` nested in `@media`, and range media
+  queries such as `(width >= 768px)` or `(400px <= width < 800px)`
 * the `rem` unit
 * correct restyle of siblings (and their descendants) when DOM nodes are inserted/removed, and of
   the parent when text data changes
@@ -107,8 +112,9 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   out of it, and positioned or overflowing content no longer stretches it. `flex-shrink`, other
   `flex-basis` forms, `align-self`, wrapping of columns and the `*-reverse` directions are not
   supported; CSS grid is not supported
-* known problem: a `display: flex` block without a width that directly follows another flex
-  block can get zero width
+* known problems: a `display: flex` block that holds only text or inline elements can still get
+  zero width when it follows another flex block; an `overflow: hidden` item of a flex row can get
+  zero width
 * a block that uses `mask-image` (not supported) does not paint its background colour, so icon
   masks no longer show up as solid squares
 * a percentage `max-width` no longer shrinks images inside tables and floats to a few pixels

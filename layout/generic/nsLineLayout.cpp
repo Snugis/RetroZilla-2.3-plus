@@ -3126,6 +3126,22 @@ nsLineLayout::FindNextText(nsPresContext* aPresContext, nsIFrame* aFrame)
 }
 
 
+// The box layout cannot measure bare text or inline children, a container of
+// only those is just tall enough as part of a line.  So a flex container is
+// treated as a block if it is empty or has at least one block item.
+static PRBool RZFlexCanBeBlock(nsIFrame* aFrame)
+{
+  nsIFrame* first = aFrame->GetFirstChild(nsnull);
+  for (nsIFrame* child = first; child; child = child->GetNextSibling()) {
+    const nsStyleDisplay* display = child->GetStyleDisplay();
+    if (child->GetType() != nsLayoutAtoms::textFrame &&
+        NS_STYLE_DISPLAY_INLINE != display->mDisplay &&
+        (NS_STYLE_DISPLAY_FLEX != display->mDisplay || RZFlexCanBeBlock(child)))
+      return PR_TRUE;
+  }
+  return !first;
+}
+
 PRBool
 nsLineLayout::TreatFrameAsBlock(nsIFrame* aFrame)
 {
@@ -3143,6 +3159,10 @@ nsLineLayout::TreatFrameAsBlock(nsIFrame* aFrame)
   case NS_STYLE_DISPLAY_COMPACT:
   case NS_STYLE_DISPLAY_TABLE:
     return PR_TRUE;
+  case NS_STYLE_DISPLAY_FLEX:
+    // A flex container has to stand on its own line, or it gets no width
+    // after another one.
+    return RZFlexCanBeBlock(aFrame);
   }
   return PR_FALSE;
 }
