@@ -30,6 +30,7 @@
 #include "nsVoidArray.h"
 #include "nsQuickSort.h"
 #include "nsSpaceManager.h"
+#include "rzGridCore.h"
 
 // The min-content and max-content border-box widths of an item
 struct RZIntrinsic {
@@ -97,6 +98,12 @@ private:
   RZIntrinsic* Measure(nsPresContext* aPresContext,
                        const nsHTMLReflowState& aState, RZFlexItem& aItem);
   void ForgetIntrinsic(nsIFrame* aFrame);
+  // display: grid
+  void LayoutGrid(nsPresContext* aPresContext,
+                  const nsHTMLReflowState& aState, RZFlexItem** aItems,
+                  PRInt32 aCount, nscoord aWidth, nscoord aHeight,
+                  const nsMargin& aBorderPadding, nscoord& aContentWidth,
+                  nscoord& aContentHeight, nscoord& aMinContentWidth);
 
   nsVoidArray mIntrinsics;  // of RZIntrinsic*
 };
@@ -347,6 +354,17 @@ static void RZJustify(PRUint8 aPack, nscoord aFree, PRInt32 aCount,
     aGap = aFree / (aCount - 1);
 }
 
+// a gap property: length, or percentage of the container's size
+static nscoord
+RZGap(const nsStyleCoord& aCoord, nscoord aBase)
+{
+  if (aCoord.GetUnit() == eStyleUnit_Coord)
+    return PR_MAX(0, aCoord.GetCoordValue());
+  if (aCoord.GetUnit() == eStyleUnit_Percent && aBase != NS_UNCONSTRAINEDSIZE)
+    return PR_MAX(0, NSToCoordRound(float(aBase) * aCoord.GetPercentValue()));
+  return 0;
+}
+
 NS_IMETHODIMP
 nsFlexFrame::Reflow(nsPresContext*          aPresContext,
                     nsHTMLReflowMetrics&     aMetrics,
@@ -472,7 +490,14 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
   nscoord minContentWidth = 0;
   PRInt32 i;
 
-  if (!column) {
+  const nscoord colGap = RZGap(GetStyleColumn()->mColumnGap, width);
+  const nscoord rowGap = RZGap(style->mRowGap, height);
+
+  if (GetStyleDisplay()->mDisplay == NS_STYLE_DISPLAY_CSS_GRID) {
+    LayoutGrid(aPresContext, aReflowState, sorted, n, width, height, bp,
+               contentWidth, contentHeight, minContentWidth);
+  }
+  else if (!column) {
     for (i = 0; i < n; ++i) {
       RZFlexItem& item = *sorted[i];
       PRBool zeroBasis = item.frame->GetStyleXUL()->mBoxFlex >=
@@ -509,10 +534,10 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
 
       nscoord outer = RZClamp(item.base, item.floor, item.maxWidth) +
                       item.MarginWidth();
-      contentWidth += outer;
+      contentWidth += outer + (i ? colGap : 0);
       nscoord outerMin = item.floor + item.MarginWidth();
       minContentWidth = wrap ? PR_MAX(minContentWidth, outerMin)
-                             : minContentWidth + outerMin;
+                             : minContentWidth + outerMin + (i ? colGap : 0);
     }
     if (width != NS_UNCONSTRAINEDSIZE)
       contentWidth = width;
@@ -529,20 +554,20 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
       while (to < n) {
         nscoord outer =
           RZClamp(sorted[to]->base, sorted[to]->floor, sorted[to]->maxWidth) +
-          sorted[to]->MarginWidth();
+          sorted[to]->MarginWidth() + (to > from ? colGap : 0);
         if (wrap && to > from && taken + outer > contentWidth)
           break;
         taken += outer;
         ++to;
       }
 
-      nscoord margins = 0;
+      nscoord margins = colGap * (to - from - 1);
       for (i = from; i < to; ++i)
         margins += sorted[i]->MarginWidth();
       RZFlexLine(sorted + from, to - from, contentWidth - margins);
 
       nscoord lineHeight = 0;
-      nscoord free = contentWidth;
+      nscoord free = contentWidth - colGap * (to - from - 1);
       PRInt32 autoMargins = 0;
       for (i = from; i < to; ++i) {
         RZFlexItem& item = *sorted[i];
@@ -602,11 +627,13 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
           x += share;
         x += item.margin.left;
         item.pos.MoveTo(x, y + top);
-        x += item.used.width + item.margin.right + gap;
+        x += item.used.width + item.margin.right + gap + colGap;
         if (item.autoRight)
           x += share;
       }
       y += lineHeight;
+      if (to < n)
+        y += rowGap;
       from = to;
     }
     contentHeight = y - bp.top;
@@ -675,7 +702,7 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
           ReflowItem(aPresContext, aReflowState, item, item.used.width,
                      item.size, wanted, nsnull);
       }
-      used += item.used.height + item.MarginHeight();
+      used += item.used.height + item.MarginHeight() + (i ? rowGap : 0);
       growSum += item.grow;
       autoMargins += (item.autoTop ? 1 : 0) + (item.autoBottom ? 1 : 0);
     }
@@ -706,7 +733,7 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
       // their content.  item.size is their width here, so keep it aside.
       nscoord* widths = new nscoord[n];
       if (widths) {
-        nscoord margins = 0;
+        nscoord margins = n > 1 ? rowGap * (n - 1) : 0;
         for (i = 0; i < n; ++i) {
           RZFlexItem& item = *sorted[i];
           widths[i] = item.size;
@@ -760,7 +787,7 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
         y += share;
       y += item.margin.top;
       item.pos.MoveTo(x, y);
-      y += item.used.height + item.margin.bottom + gap;
+      y += item.used.height + item.margin.bottom + gap + rowGap;
       if (item.autoBottom)
         y += share;
     }
@@ -835,4 +862,357 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
 
   aStatus = NS_FRAME_COMPLETE;
   return NS_OK;
+}
+
+// ------------------------------------------------------------------------
+// display: grid.  The parsing of track lists, the placement of items and the
+// sizing of tracks are in rzGridCore.cpp; this feeds it from the styles and
+// reflows the items.
+
+static const char*
+RZText(const nsCOMPtr<nsIAtom>& aAtom)
+{
+  const char* text = "";
+  if (aAtom)
+    aAtom->GetUTF8String(&text);
+  return text;
+}
+
+// Whether a grid-area value is the name of an area (and not line numbers).
+static PRBool
+RZIsAreaName(const char* aText)
+{
+  return *aText && !(*aText >= '0' && *aText <= '9') && *aText != '-' &&
+         !strchr(aText, '/') && strcmp(aText, "auto") &&
+         strncmp(aText, "span", 4);
+}
+
+// The column and row of an item, from grid-area, grid-column and grid-row.
+static void
+RZPlacement(const nsStyleXUL* aStyle, const RZGridArea* aAreas, int aAreaCount,
+            int aColumns, int aRows, RZGridItem& aItem)
+{
+  aItem.col = aItem.row = -1;
+  aItem.colSpan = aItem.rowSpan = 1;
+
+  const char* area = RZText(aStyle->mGridArea);
+  if (RZIsAreaName(area)) {
+    for (int i = 0; i < aAreaCount; ++i) {
+      if (!strcmp(aAreas[i].name, area)) {
+        aItem.col = aAreas[i].col;
+        aItem.row = aAreas[i].row;
+        aItem.colSpan = aAreas[i].colSpan;
+        aItem.rowSpan = aAreas[i].rowSpan;
+        return;
+      }
+    }
+    return;   // unknown name: place it like any other item
+  }
+
+  nsCAutoString column(RZText(aStyle->mGridColumn));
+  nsCAutoString row(RZText(aStyle->mGridRow));
+  if (*area) {
+    // row-start / column-start / row-end / column-end
+    nsCAutoString parts[4];
+    int n = 0;
+    for (const char* c = area; *c; ++c) {
+      if (*c == '/') {
+        if (++n > 3)
+          break;
+      }
+      else {
+        parts[n].Append(*c);
+      }
+    }
+    for (int i = 0; i < 4; ++i)
+      parts[i].Trim(" ");
+    row = parts[0];
+    if (!parts[2].IsEmpty())
+      row += NS_LITERAL_CSTRING(" / ") + parts[2];
+    column = parts[1];
+    if (!parts[3].IsEmpty())
+      column += NS_LITERAL_CSTRING(" / ") + parts[3];
+  }
+  if (!column.IsEmpty())
+    RZGridParseLine(column.get(), aColumns, &aItem.col, &aItem.colSpan);
+  if (!row.IsEmpty())
+    RZGridParseLine(row.get(), aRows, &aItem.row, &aItem.rowSpan);
+}
+
+// the size of the tracks an item spans, and where they start
+static nscoord
+RZSpanSize(const int* aSizes, const nscoord* aStarts, int aStart, int aSpan)
+{
+  int last = aStart + aSpan - 1;
+  return aStarts[last] + aSizes[last] - aStarts[aStart];
+}
+
+static void
+RZTrackStarts(const RZGridTrack* aTracks, const int* aSizes, int aCount,
+              nscoord aGap, nscoord aFrom, nscoord* aStarts)
+{
+  nscoord at = aFrom;
+  for (int i = 0; i < aCount; ++i) {
+    // the gap of a collapsed auto-fit track collapses with it
+    if (i && !(aTracks[i].autoFit && !aSizes[i]))
+      at += aGap;
+    aStarts[i] = at;
+    at += aSizes[i];
+  }
+}
+
+struct RZGridWork {
+  RZGridTrack columns[RZG_MAX_TRACKS], rows[RZG_MAX_TRACKS];
+  int columnSizes[RZG_MAX_TRACKS], rowSizes[RZG_MAX_TRACKS];
+  nscoord columnStarts[RZG_MAX_TRACKS], rowStarts[RZG_MAX_TRACKS];
+  RZGridArea areas[RZG_MAX_AREAS];
+  RZGridTrack implicit[RZG_MAX_TRACKS];
+};
+
+void
+nsFlexFrame::LayoutGrid(nsPresContext* aPresContext,
+                        const nsHTMLReflowState& aState, RZFlexItem** aItems,
+                        PRInt32 aCount, nscoord aWidth, nscoord aHeight,
+                        const nsMargin& aBorderPadding, nscoord& aContentWidth,
+                        nscoord& aContentHeight, nscoord& aMinContentWidth)
+{
+  const nsStyleXUL* style = GetStyleXUL();
+  PRInt32 count = PR_MAX(aCount, 1);
+  RZGridWork* work = new RZGridWork;
+  RZGridItem* places = new RZGridItem[count];
+  RZGridContribution* sizes = new RZGridContribution[count];
+  if (!work || !places || !sizes) {
+    delete work;
+    delete[] places;
+    delete[] sizes;
+    return;
+  }
+
+  RZGridUnits units;
+  units.px = aPresContext->IntScaledPixelsToTwips(1);
+  units.em = GetStyleFont()->mFont.size;
+  units.rem = units.em;
+  nsIFrame* f;
+  for (f = this; f; f = f->GetParent()) {
+    nsIContent* content = f->GetContent();
+    if (content && !content->GetParent())
+      units.rem = f->GetStyleFont()->mFont.size;
+  }
+
+  const nsStyleCoord& columnGapStyle = GetStyleColumn()->mColumnGap;
+  nscoord colGap = RZGap(columnGapStyle, aWidth);
+  nscoord rowGap = RZGap(style->mRowGap, aHeight);
+  int widthAvail = aWidth == NS_UNCONSTRAINEDSIZE ? -1 : aWidth;
+  int heightAvail = aHeight == NS_UNCONSTRAINEDSIZE ? -1 : aHeight;
+
+  // the explicit grid
+  int areaRows = 0, areaCols = 0;
+  int areaCount = RZGridParseAreas(RZText(style->mGridAreas), work->areas,
+                                   RZG_MAX_AREAS, &areaRows, &areaCols);
+  if (areaCount < 0)
+    areaCount = areaRows = areaCols = 0;
+  int columns = RZGridParseTracks(RZText(style->mGridCols), widthAvail, colGap,
+                                  &units, work->columns, RZG_MAX_TRACKS);
+  int rows = RZGridParseTracks(RZText(style->mGridRows), heightAvail, rowGap,
+                               &units, work->rows, RZG_MAX_TRACKS);
+
+  RZGridTrack autoTrack;
+  autoTrack.minType = autoTrack.maxType = RZG_AUTO;
+  autoTrack.minValue = autoTrack.maxValue = 0;
+  autoTrack.autoFit = 0;
+  RZGridTrack autoRow = autoTrack;
+  RZGridTrack* implicit = work->implicit;
+  if (RZGridParseTracks(RZText(style->mGridAutoRows), heightAvail, rowGap,
+                        &units, implicit, RZG_MAX_TRACKS) > 0)
+    autoRow = implicit[0];
+
+  while (columns < areaCols && columns < RZG_MAX_TRACKS)
+    work->columns[columns++] = autoTrack;
+  while (rows < areaRows && rows < RZG_MAX_TRACKS)
+    work->rows[rows++] = autoRow;
+
+  // place the items
+  PRInt32 i;
+  for (i = 0; i < aCount; ++i) {
+    RZPlacement(aItems[i]->frame->GetStyleXUL(), work->areas, areaCount,
+                columns, rows, places[i]);
+  }
+  const char* flow = RZText(style->mGridFlow);
+  PRBool columnFlow = strstr(flow, "column") != nsnull;
+  int usedColumns = 0, usedRows = 0;
+  RZGridPlace(places, aCount, PR_MAX(columnFlow ? rows : columns, 1),
+              columnFlow, strstr(flow, "dense") != nsnull,
+              &usedColumns, &usedRows);
+  usedColumns = PR_MIN(PR_MAX(usedColumns, columns), RZG_MAX_TRACKS);
+  usedRows = PR_MIN(PR_MAX(usedRows, rows), RZG_MAX_TRACKS);
+  if (usedColumns < 1)
+    usedColumns = 1;
+  while (columns < usedColumns)
+    work->columns[columns++] = autoTrack;
+  while (rows < usedRows)
+    work->rows[rows++] = autoRow;
+
+  // column widths from what the items want
+  for (i = 0; i < aCount; ++i) {
+    RZFlexItem& item = *aItems[i];
+    RZGridItem& place = places[i];
+    // an item beyond the limit of the grid ends up in the last track
+    place.col = PR_MAX(0, PR_MIN(place.col, columns - 1));
+    place.colSpan = PR_MAX(1, PR_MIN(place.colSpan, columns - place.col));
+    RZIntrinsic* intrinsic = Measure(aPresContext, aState, item);
+    nscoord min = intrinsic ? intrinsic->min : 0;
+    nscoord max = intrinsic ? intrinsic->max : 0;
+    if (item.hasWidth)
+      min = max = item.cssWidth;
+    if (item.minWidth >= 0)
+      min = item.minWidth;
+    min = RZClamp(min, PR_MAX(0, item.minWidth), item.maxWidth);
+    max = RZClamp(max, min, item.maxWidth);
+    sizes[i].start = place.col;
+    sizes[i].span = place.colSpan;
+    sizes[i].minSize = min + item.MarginWidth();
+    sizes[i].maxSize = PR_MAX(min, max) + item.MarginWidth();
+  }
+
+  // what the grid cannot get narrower than
+  RZGridSizeTracks(work->columns, columns, sizes, aCount, 0, colGap, 0,
+                   work->columnSizes);
+  RZTrackStarts(work->columns, work->columnSizes, columns, colGap, 0,
+                work->columnStarts);
+  aMinContentWidth = RZSpanSize(work->columnSizes, work->columnStarts,
+                                0, columns);
+
+  PRUint8 pack = style->mBoxPack;
+  RZGridSizeTracks(work->columns, columns, sizes, aCount, widthAvail, colGap,
+                   pack == NS_STYLE_BOX_PACK_START, work->columnSizes);
+  RZTrackStarts(work->columns, work->columnSizes, columns, colGap, 0,
+                work->columnStarts);
+  nscoord total = RZSpanSize(work->columnSizes, work->columnStarts,
+                             0, columns);
+  if (widthAvail < 0) {
+    aContentWidth = RZClamp(total, aState.mComputedMinWidth,
+                            aState.mComputedMaxWidth);
+  }
+  else {
+    aContentWidth = aWidth;
+  }
+  nscoord start = 0, extra = 0;
+  RZJustify(pack, aContentWidth - total, columns, start, extra);
+  for (i = 0; i < columns; ++i)
+    work->columnStarts[i] += aBorderPadding.left + start + extra * i;
+
+  // the items in their columns, which gives their heights
+  for (i = 0; i < aCount; ++i) {
+    RZFlexItem& item = *aItems[i];
+    RZGridItem& place = places[i];
+    place.row = PR_MAX(0, PR_MIN(place.row, rows - 1));
+    place.rowSpan = PR_MAX(1, PR_MIN(place.rowSpan, rows - place.row));
+    nscoord area = RZSpanSize(work->columnSizes, work->columnStarts,
+                              place.col, place.colSpan);
+    RZIntrinsic* intrinsic = Measure(aPresContext, aState, item);
+    InitItem(aPresContext, aState, item, area);
+    nscoord room = PR_MAX(0, area - item.MarginWidth());
+    PRUint8 justify = style->mJustifyItems;
+    nscoord itemWidth;
+    if (item.hasWidth) {
+      itemWidth = item.cssWidth;
+    }
+    else if (item.replaced) {
+      itemWidth = NS_UNCONSTRAINEDSIZE;
+    }
+    else if ((justify == NS_STYLE_BOX_ALIGN_AUTO ||
+              justify == NS_STYLE_BOX_ALIGN_STRETCH) &&
+             !item.autoLeft && !item.autoRight) {
+      itemWidth = room;
+    }
+    else {
+      itemWidth = intrinsic
+        ? PR_MAX(intrinsic->min, PR_MIN(intrinsic->max, room)) : room;
+    }
+    if (itemWidth != NS_UNCONSTRAINEDSIZE)
+      itemWidth = RZClamp(itemWidth, PR_MAX(0, item.minWidth), item.maxWidth);
+    item.size = itemWidth;
+    ReflowItem(aPresContext, aState, item,
+               itemWidth == NS_UNCONSTRAINEDSIZE ? room : itemWidth,
+               itemWidth, NS_UNCONSTRAINEDSIZE, nsnull);
+    nscoord tall = RZClamp(item.used.height, item.minHeight, item.maxHeight) +
+                   item.MarginHeight();
+    sizes[i].start = place.row;
+    sizes[i].span = place.rowSpan;
+    sizes[i].minSize = sizes[i].maxSize = tall;
+  }
+
+  // row heights
+  RZGridSizeTracks(work->rows, rows, sizes, aCount, heightAvail, rowGap,
+                   heightAvail >= 0, work->rowSizes);
+  RZTrackStarts(work->rows, work->rowSizes, rows, rowGap, 0, work->rowStarts);
+  aContentHeight = rows
+    ? RZSpanSize(work->rowSizes, work->rowStarts, 0, rows) : 0;
+  if (heightAvail < 0 && rows && aContentHeight < aState.mComputedMinHeight) {
+    // min-height gives the rows something to share
+    RZGridSizeTracks(work->rows, rows, sizes, aCount,
+                     aState.mComputedMinHeight, rowGap, 1, work->rowSizes);
+    RZTrackStarts(work->rows, work->rowSizes, rows, rowGap, 0,
+                  work->rowStarts);
+    aContentHeight = RZSpanSize(work->rowSizes, work->rowStarts, 0, rows);
+  }
+  for (i = 0; i < rows; ++i)
+    work->rowStarts[i] += aBorderPadding.top;
+
+  // align the items in their areas
+  for (i = 0; i < aCount; ++i) {
+    RZFlexItem& item = *aItems[i];
+    RZGridItem& place = places[i];
+    nscoord areaWidth = RZSpanSize(work->columnSizes, work->columnStarts,
+                                   place.col, place.colSpan);
+    nscoord areaHeight = RZSpanSize(work->rowSizes, work->rowStarts,
+                                    place.row, place.rowSpan);
+
+    nscoord space = areaHeight - item.used.height - item.MarginHeight();
+    nscoord top = item.margin.top;
+    if (item.autoTop || item.autoBottom) {
+      if (space > 0)
+        top += item.autoTop ? (item.autoBottom ? space / 2 : space) : 0;
+    }
+    else if (item.align == NS_STYLE_BOX_ALIGN_CENTER) {
+      top += space / 2;
+    }
+    else if (item.align == NS_STYLE_BOX_ALIGN_END) {
+      top += space;
+    }
+    else if (item.align == NS_STYLE_BOX_ALIGN_STRETCH &&
+             !item.hasHeight && !item.replaced && space != 0) {
+      nscoord stretched = RZClamp(item.used.height + space,
+                                  item.minHeight, item.maxHeight);
+      if (RZ_IS_FLEX_CONTAINER(item.frame->GetStyleDisplay()->mDisplay) ||
+          item.frame->GetStyleDisplay()->IsScrollableOverflow()) {
+        ReflowItem(aPresContext, aState, item, item.used.width,
+                   item.used.width, stretched, nsnull);
+      }
+      else if (stretched > item.used.height) {
+        item.used.height = stretched;
+        item.frame->SetSize(item.used);
+        item.overflow.height = PR_MAX(item.overflow.height, stretched);
+      }
+    }
+
+    nscoord across = areaWidth - item.used.width - item.MarginWidth();
+    nscoord left = item.margin.left;
+    if (item.autoLeft || item.autoRight) {
+      if (across > 0 && item.autoLeft)
+        left += item.autoRight ? across / 2 : across;
+    }
+    else if (style->mJustifyItems == NS_STYLE_BOX_ALIGN_CENTER) {
+      left += across / 2;
+    }
+    else if (style->mJustifyItems == NS_STYLE_BOX_ALIGN_END) {
+      left += across;
+    }
+    item.pos.MoveTo(work->columnStarts[place.col] + left,
+                    work->rowStarts[place.row] + top);
+  }
+
+  delete work;
+  delete[] places;
+  delete[] sizes;
 }

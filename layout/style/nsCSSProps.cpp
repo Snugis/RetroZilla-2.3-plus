@@ -135,6 +135,19 @@ static const CSSPropertyAlias gAliases[] = {
   { "flex-grow", eCSSProperty_box_flex },
   { "flex-shrink", eCSSProperty_box_shrink },
   { "flex-basis", eCSSProperty_box_basis },
+  { "grid-template-columns", eCSSProperty_grid_cols },
+  { "grid-template-rows", eCSSProperty_grid_rows },
+  { "grid-template-areas", eCSSProperty_grid_areas },
+  { "grid-auto-rows", eCSSProperty_grid_auto_rows },
+  { "grid-auto-flow", eCSSProperty_grid_flow },
+  { "grid-column", eCSSProperty_grid_column },
+  { "grid-row", eCSSProperty_grid_row },
+  { "grid-area", eCSSProperty_grid_area },
+  { "row-gap", eCSSProperty_row_gap },
+  { "grid-row-gap", eCSSProperty_row_gap },
+  { "grid-column-gap", eCSSProperty__moz_column_gap },
+  { "grid-gap", eCSSProperty_gap },
+  { "justify-items", eCSSProperty_justify_items },
   { "align-self", eCSSProperty_box_align_self },
   { "word-wrap", eCSSProperty_word_wrap },
   { "overflow-wrap", eCSSProperty_word_wrap },
@@ -607,6 +620,9 @@ const PRInt32 nsCSSProps::kDisplayKTable[] = {
   // display values so that they stay block-level instead of replaced.
   eCSSKeyword_flex,               NS_STYLE_DISPLAY_FLEX,
   eCSSKeyword_inline_flex,        NS_STYLE_DISPLAY_INLINE_FLEX,
+  eCSSKeyword_grid,               NS_STYLE_DISPLAY_CSS_GRID,
+  // there is no inline-level grid: keep the box in its line at least
+  eCSSKeyword_inline_grid,        NS_STYLE_DISPLAY_INLINE_BLOCK,
   eCSSKeyword__moz_grid,          NS_STYLE_DISPLAY_GRID,
   eCSSKeyword__moz_inline_grid,   NS_STYLE_DISPLAY_INLINE_GRID,
   eCSSKeyword__moz_grid_group,    NS_STYLE_DISPLAY_GRID_GROUP,
@@ -1314,6 +1330,18 @@ static const nsCSSProperty gMozOutlineRadiusSubpropTable[] = {
 static const nsCSSProperty gBoxRestSubpropTable[] = {
   eCSSProperty_box_shrink,
   eCSSProperty_box_basis,
+  eCSSProperty_UNKNOWN
+};
+
+static const nsCSSProperty gGapSubpropTable[] = {
+  eCSSProperty_row_gap,
+  eCSSProperty__moz_column_gap,
+  eCSSProperty_UNKNOWN
+};
+
+static const nsCSSProperty gPlaceItemsSubpropTable[] = {
+  eCSSProperty_box_align,
+  eCSSProperty_justify_items,
   eCSSProperty_UNKNOWN
 };
 

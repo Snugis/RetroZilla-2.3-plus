@@ -546,6 +546,16 @@ struct nsCSSXUL : public nsCSSStruct  {
   nsCSSValue  mBoxFlex;
   nsCSSValue  mBoxShrink;
   nsCSSValue  mBoxBasis;
+  nsCSSValue  mGridCols;
+  nsCSSValue  mGridRows;
+  nsCSSValue  mGridAreas;
+  nsCSSValue  mGridAutoRows;
+  nsCSSValue  mGridFlow;
+  nsCSSValue  mGridColumn;
+  nsCSSValue  mGridRow;
+  nsCSSValue  mGridArea;
+  nsCSSValue  mRowGap;
+  nsCSSValue  mJustifyItems;
   nsCSSValue  mBoxAlignSelf;
   nsCSSValue  mBoxOrient;
   nsCSSValue  mBoxPack;

@@ -129,8 +129,18 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   `max-width` are honoured, and a bare run of text becomes an item of its own.
   `display: inline-flex` and XUL boxes still use the older box emulation. A percentage
   `flex-basis` given in the `flex` shorthand with a positive grow factor sizes columns (an
-  approximation). `gap`, wrapping of columns and the `*-reverse` directions are not supported;
-  CSS grid is not supported
+  approximation). `gap` works between items and between wrapped rows. Wrapping of columns and the
+  `*-reverse` directions are not supported. Floated and positioned flex containers keep their
+  layout (before, they fell back to a plain block)
+* CSS grid: `display: grid` with `grid-template-columns` / `-rows` (lengths, percentages, `fr`,
+  `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()`, `repeat()` with `auto-fill`
+  and `auto-fit`), `grid-template-areas`, `grid-area`, `grid-column` / `grid-row` with line numbers
+  and `span`, `grid-auto-rows`, `grid-auto-flow`, `gap` (also with the `grid-` prefix),
+  `justify-items`, `place-items`, `align-items`, `align-self`, `justify-content` and auto margins.
+  Not supported: `inline-grid` (laid out as an inline block), the `grid` and `grid-template`
+  shorthands, the `grid-column-start` / `-end` and `grid-row-start` / `-end` longhands, named
+  lines, `justify-self` and `align-content`. A grid has at most 1024 columns and 1024 rows.
+  `element.style` has no properties for the grid features; use `setProperty`
 * `inset`, `word-wrap: break-word` / `overflow-wrap` (a word too wide for its line is cut; the
   minimum width of tables and floats stays that of the whole word) and `:focus-visible`
   (treated like `:focus`, so it also shows after a mouse click). `element.style` has no
@@ -183,5 +193,6 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
   flexbox 22, flex-wrap 13,
   flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8 + 32, calc 14 + 16, rem-test 12, selectors-api,
-  dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146, webp 33): all passing
+  dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146, webp 33,
+  css-small 49, fontface 9, grid 57): all passing
 

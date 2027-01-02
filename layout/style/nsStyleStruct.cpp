@@ -641,6 +641,8 @@ nsStyleXUL::nsStyleXUL()
   mBoxShrink = 1.0f;
   mBoxAlignSelf = NS_STYLE_BOX_ALIGN_AUTO;
   mBoxBasis.SetAutoValue();
+  mRowGap.SetCoordValue(0);
+  mJustifyItems = NS_STYLE_BOX_ALIGN_AUTO;
 }
 
 nsStyleXUL::~nsStyleXUL() 
@@ -649,7 +651,26 @@ nsStyleXUL::~nsStyleXUL()
 
 nsStyleXUL::nsStyleXUL(const nsStyleXUL& aSource)
 {
-  memcpy((nsStyleXUL*)this, &aSource, sizeof(nsStyleXUL));
+  // not memcpy: the atoms are reference counted
+  mBoxFlex = aSource.mBoxFlex;
+  mBoxOrdinal = aSource.mBoxOrdinal;
+  mBoxAlign = aSource.mBoxAlign;
+  mBoxDirection = aSource.mBoxDirection;
+  mBoxOrient = aSource.mBoxOrient;
+  mBoxPack = aSource.mBoxPack;
+  mBoxShrink = aSource.mBoxShrink;
+  mBoxAlignSelf = aSource.mBoxAlignSelf;
+  mBoxBasis = aSource.mBoxBasis;
+  mRowGap = aSource.mRowGap;
+  mJustifyItems = aSource.mJustifyItems;
+  mGridCols = aSource.mGridCols;
+  mGridRows = aSource.mGridRows;
+  mGridAreas = aSource.mGridAreas;
+  mGridAutoRows = aSource.mGridAutoRows;
+  mGridFlow = aSource.mGridFlow;
+  mGridColumn = aSource.mGridColumn;
+  mGridRow = aSource.mGridRow;
+  mGridArea = aSource.mGridArea;
 }
 
 nsChangeHint nsStyleXUL::CalcDifference(const nsStyleXUL& aOther) const
@@ -662,7 +683,17 @@ nsChangeHint nsStyleXUL::CalcDifference(const nsStyleXUL& aOther) const
       mBoxOrdinal == aOther.mBoxOrdinal &&
       mBoxShrink == aOther.mBoxShrink &&
       mBoxAlignSelf == aOther.mBoxAlignSelf &&
-      mBoxBasis == aOther.mBoxBasis)
+      mBoxBasis == aOther.mBoxBasis &&
+      mRowGap == aOther.mRowGap &&
+      mJustifyItems == aOther.mJustifyItems &&
+      mGridCols == aOther.mGridCols &&
+      mGridRows == aOther.mGridRows &&
+      mGridAreas == aOther.mGridAreas &&
+      mGridAutoRows == aOther.mGridAutoRows &&
+      mGridFlow == aOther.mGridFlow &&
+      mGridColumn == aOther.mGridColumn &&
+      mGridRow == aOther.mGridRow &&
+      mGridArea == aOther.mGridArea)
     return NS_STYLE_HINT_NONE;
   if (mBoxOrdinal != aOther.mBoxOrdinal)
     return NS_STYLE_HINT_FRAMECHANGE;

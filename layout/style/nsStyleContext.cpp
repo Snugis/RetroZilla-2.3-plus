@@ -401,7 +401,7 @@ nsStyleContext::ApplyStyleFixups(nsPresContext* aPresContext)
 
   // The children of a flex container are blocks, whatever their display says.
   // (Anonymous boxes, among them text, are left alone.)
-  if (mParent && mParent->GetStyleDisplay()->mDisplay == NS_STYLE_DISPLAY_FLEX &&
+  if (mParent && RZ_IS_FLEX_CONTAINER(mParent->GetStyleDisplay()->mDisplay) &&
       !(mPseudoTag && nsCSSAnonBoxes::IsAnonBox(mPseudoTag))) {
     PRUint8 display = disp->mDisplay;
     if (display == NS_STYLE_DISPLAY_INLINE ||

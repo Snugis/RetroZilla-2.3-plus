@@ -117,6 +117,7 @@ CPPSRCS		= \
 		nsBlockBandData.cpp \
 		nsBlockFrame.cpp \
 		nsFlexFrame.cpp \
+		rzGridCore.cpp \
 		nsBlockReflowContext.cpp \
 		nsBlockReflowState.cpp \
 		nsBulletFrame.cpp \

@@ -468,6 +468,19 @@ CSS_PROP_SHORTHAND(inset, inset, Inset)
 CSS_PROP_XUL(-x-rz-flex-basis, box_basis, BoxBasis, XUL, mBoxBasis, eCSSType_Value, nsnull)
 // what "flex" sets besides the grow factor
 CSS_PROP_SHORTHAND(-x-rz-flex-rest, box_rest, BoxRest)
+// CSS grid; the track lists and line numbers are kept as text
+CSS_PROP_XUL(-x-rz-grid-template-columns, grid_cols, GridCols, XUL, mGridCols, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-grid-template-rows, grid_rows, GridRows, XUL, mGridRows, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-grid-template-areas, grid_areas, GridAreas, XUL, mGridAreas, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-grid-auto-rows, grid_auto_rows, GridAutoRows, XUL, mGridAutoRows, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-grid-auto-flow, grid_flow, GridFlow, XUL, mGridFlow, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-grid-column, grid_column, GridColumn, XUL, mGridColumn, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-grid-row, grid_row, GridRow, XUL, mGridRow, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-grid-area, grid_area, GridArea, XUL, mGridArea, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-row-gap, row_gap, RowGap, XUL, mRowGap, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-justify-items, justify_items, JustifyItems, XUL, mJustifyItems, eCSSType_Value, kAlignSelfKTable)
+CSS_PROP_SHORTHAND(gap, gap, Gap)
+CSS_PROP_SHORTHAND(place-items, place_items, PlaceItems)
 #endif /* !defined (CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 
 #ifdef MOZ_SVG

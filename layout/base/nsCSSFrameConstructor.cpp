@@ -5924,7 +5924,7 @@ PRBool IsXULDisplayType(const nsStyleDisplay* aDisplay)
           aDisplay->mDisplay == NS_STYLE_DISPLAY_INLINE_GRID || 
           aDisplay->mDisplay == NS_STYLE_DISPLAY_INLINE_STACK ||
           aDisplay->mDisplay == NS_STYLE_DISPLAY_BOX ||
-          aDisplay->mDisplay == NS_STYLE_DISPLAY_FLEX ||
+          RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay) ||
           aDisplay->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX ||
           aDisplay->mDisplay == NS_STYLE_DISPLAY_GRID ||
           aDisplay->mDisplay == NS_STYLE_DISPLAY_STACK ||
@@ -5979,7 +5979,7 @@ nsCSSFrameConstructor::ConstructXULFrame(nsFrameConstructorState& aState,
   PRBool isXULDisplay = IsXULDisplayType(display);
 
   // an HTML flex container has a frame of its own (nsFlexFrame)
-  if (!isXULNS && display->mDisplay == NS_STYLE_DISPLAY_FLEX) {
+  if (!isXULNS && RZ_IS_FLEX_CONTAINER(display->mDisplay)) {
     isXULDisplay = PR_FALSE;
   }
 
@@ -6169,7 +6169,7 @@ nsCSSFrameConstructor::ConstructXULFrame(nsFrameConstructorState& aState,
     if (!newFrame && isXULDisplay) {
       if (display->mDisplay == NS_STYLE_DISPLAY_INLINE_BOX ||
           display->mDisplay == NS_STYLE_DISPLAY_BOX ||
-          display->mDisplay == NS_STYLE_DISPLAY_FLEX ||
+          RZ_IS_FLEX_CONTAINER(display->mDisplay) ||
           display->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX) {
         // -moz-box (and -moz-inline-box) is a replaced element in this Gecko;
         // the CSS flexbox containers are block-level (or inline-level) boxes
@@ -6702,7 +6702,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     
     // Initialize it
     nsIFrame* scrolledFrame = nsnull;
-    if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+    if (RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay))
       NS_NewFlexFrame(mPresShell, &scrolledFrame);
     else
       NS_NewAreaFrame(mPresShell, &scrolledFrame, NS_BLOCK_SPACE_MGR |
@@ -6727,7 +6727,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
   // See if the frame is absolute or fixed positioned
   else if (aDisplay->IsAbsolutelyPositioned() &&
            (NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay ||
-            NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay ||
+            RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay) ||
             NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay)) {
 
     if (!aHasPseudoParent && !aState.mPseudoFrames.IsEmpty()) {
@@ -6735,7 +6735,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     }
 
     // Create a frame to wrap up the absolute positioned item
-    if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+    if (RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay))
       NS_NewFlexFrame(mPresShell, &newFrame);
     else
       NS_NewAbsoluteItemWrapperFrame(mPresShell, &newFrame);
@@ -6752,13 +6752,13 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
   // See if the frame is floated and it's a block frame
   else if (aDisplay->IsFloating() &&
            (NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay ||
-            NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay ||
+            RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay) ||
             NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay)) {
     if (!aHasPseudoParent && !aState.mPseudoFrames.IsEmpty()) {
       ProcessPseudoFrames(aState, aFrameItems); 
     }
     // Create an area frame
-    if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+    if (RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay))
       NS_NewFlexFrame(mPresShell, &newFrame);
     else
       NS_NewFloatingItemWrapperFrame(mPresShell, &newFrame);
@@ -6776,7 +6776,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
   // See if it's relatively positioned
   else if ((NS_STYLE_POSITION_RELATIVE == aDisplay->mPosition) &&
            ((NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay) ||
-            (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay) ||
+            (RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay)) ||
             (NS_STYLE_DISPLAY_INLINE == aDisplay->mDisplay) ||
             (NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay))) {
     if (!aHasPseudoParent && !aState.mPseudoFrames.IsEmpty()) {
@@ -6784,10 +6784,10 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     }
     // Is it block-level or inline-level?
     if ((NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay) ||
-        (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay) ||
+        (RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay)) ||
         (NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay)) {
       // Create a wrapper frame. No space manager, though
-      if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+      if (RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay))
         NS_NewFlexFrame(mPresShell, &newFrame);
       else
         NS_NewRelativeItemWrapperFrame(mPresShell, &newFrame);
@@ -6807,7 +6807,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
   }
   // See if it's a block frame of some sort
   else if ((NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay) ||
-           (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay) ||
+           (RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay)) ||
            (NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay) ||
            (NS_STYLE_DISPLAY_RUN_IN == aDisplay->mDisplay) ||
            (NS_STYLE_DISPLAY_COMPACT == aDisplay->mDisplay) ||
@@ -6820,7 +6820,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
       flags = NS_BLOCK_SPACE_MGR | NS_BLOCK_MARGIN_ROOT;
     }
     // Create the block frame
-    rv = (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+    rv = (RZ_IS_FLEX_CONTAINER(aDisplay->mDisplay))
       ? NS_NewFlexFrame(mPresShell, &newFrame)
       : NS_NewBlockFrame(mPresShell, &newFrame, flags);
     if (NS_SUCCEEDED(rv)) { // That worked so construct the block and its children
@@ -8738,7 +8738,7 @@ nsCSSFrameConstructor::ContentAppended(nsIContent*     aContainer,
 
   // Text in a flex container goes into anonymous blocks: build them anew.
   if (aContainer &&
-      NS_STYLE_DISPLAY_FLEX == parentFrame->GetStyleDisplay()->mDisplay) {
+      RZ_IS_FLEX_CONTAINER(parentFrame->GetStyleDisplay()->mDisplay)) {
     PRUint32 count = aContainer->GetChildCount();
     for (PRUint32 i = aNewIndexInContainer; i < count; ++i) {
       nsIContent* child = aContainer->GetChildAt(i);
@@ -9371,7 +9371,7 @@ nsCSSFrameConstructor::ContentInserted(nsIContent*            aContainer,
       !IsOnlyWhitespace(aChild)) {
     nsIFrame* container = GetFrameFor(aContainer);
     if (container &&
-        NS_STYLE_DISPLAY_FLEX == container->GetStyleDisplay()->mDisplay)
+        RZ_IS_FLEX_CONTAINER(container->GetStyleDisplay()->mDisplay))
       return RecreateFramesForContent(aContainer);
   }
 
@@ -13525,7 +13525,7 @@ nsCSSFrameConstructor::ConstructBlock(nsFrameConstructorState& aState,
 
   // A run of text in a flex container is one flex item: put it into an
   // anonymous block.  White space and <br> make no item.
-  if (NS_STYLE_DISPLAY_FLEX == blockStyle->GetStyleDisplay()->mDisplay) {
+  if (RZ_IS_FLEX_CONTAINER(blockStyle->GetStyleDisplay()->mDisplay)) {
     nsFrameItems items, text;
     nsIFrame* kid = childItems.childList;
     while (kid || text.childList) {

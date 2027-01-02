@@ -356,6 +356,10 @@
 // block-level (or inline-level) instead of replaced.
 #define NS_STYLE_DISPLAY_FLEX                   29
 #define NS_STYLE_DISPLAY_INLINE_FLEX            30
+#define NS_STYLE_DISPLAY_CSS_GRID               31  // not XUL's GRID
+// the containers that nsFlexFrame lays out
+#define RZ_IS_FLEX_CONTAINER(d) \
+  ((d) == NS_STYLE_DISPLAY_FLEX || (d) == NS_STYLE_DISPLAY_CSS_GRID)
 
 // See nsStyleDisplay
 #define NS_STYLE_FLOAT_NONE                     0

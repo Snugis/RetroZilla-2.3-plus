@@ -157,9 +157,15 @@ static void EnsureBlockDisplay(PRUint8& display)
   case NS_STYLE_DISPLAY_TABLE :
   case NS_STYLE_DISPLAY_BLOCK :
   case NS_STYLE_DISPLAY_LIST_ITEM :
+  case NS_STYLE_DISPLAY_FLEX :
+  case NS_STYLE_DISPLAY_CSS_GRID :
     // do not muck with these at all - already blocks
     // This is equivalent to nsStyleDisplay::IsBlockLevel.  (XXX Maybe we
     // should just call that?)
+    break;
+
+  case NS_STYLE_DISPLAY_INLINE_FLEX :
+    display = NS_STYLE_DISPLAY_FLEX;
     break;
 
   case NS_STYLE_DISPLAY_INLINE_TABLE :
@@ -4606,6 +4612,16 @@ nsRuleNode::ComputeQuotesData(nsStyleStruct* aStartStruct,
   return quotes;
 }
 
+static void
+RZSetGridText(const nsCSSValue& aValue, nsCOMPtr<nsIAtom>& aResult)
+{
+  if (eCSSUnit_String == aValue.GetUnit()) {
+    nsAutoString text;
+    aValue.GetStringValue(text);
+    aResult = do_GetAtom(text);
+  }
+}
+
 const nsStyleStruct* 
 nsRuleNode::ComputeXULData(nsStyleStruct* aStartStruct,
                            const nsRuleDataStruct& aData, 
@@ -4699,6 +4715,20 @@ nsRuleNode::ComputeXULData(nsStyleStruct* aStartStruct,
   // flex-basis: length, percent, auto, inherit
   SetCoord(xulData.mBoxBasis, xul->mBoxBasis, parentXUL->mBoxBasis,
            SETCOORD_LPAH, aContext, mPresContext, inherited);
+
+  // gap, justify-items and the grid texts
+  SetCoord(xulData.mRowGap, xul->mRowGap, parentXUL->mRowGap,
+           SETCOORD_LH, aContext, mPresContext, inherited);
+  if (eCSSUnit_Enumerated == xulData.mJustifyItems.GetUnit())
+    xul->mJustifyItems = xulData.mJustifyItems.GetIntValue();
+  RZSetGridText(xulData.mGridCols, xul->mGridCols);
+  RZSetGridText(xulData.mGridRows, xul->mGridRows);
+  RZSetGridText(xulData.mGridAreas, xul->mGridAreas);
+  RZSetGridText(xulData.mGridAutoRows, xul->mGridAutoRows);
+  RZSetGridText(xulData.mGridFlow, xul->mGridFlow);
+  RZSetGridText(xulData.mGridColumn, xul->mGridColumn);
+  RZSetGridText(xulData.mGridRow, xul->mGridRow);
+  RZSetGridText(xulData.mGridArea, xul->mGridArea);
 
   // align-self: enum, inherit
   if (eCSSUnit_Enumerated == xulData.mBoxAlignSelf.GetUnit()) {

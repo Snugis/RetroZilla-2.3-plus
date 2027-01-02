@@ -1140,7 +1140,16 @@ nsCSSXUL::nsCSSXUL(const nsCSSXUL& aCopy)
     mBoxFlex(aCopy.mBoxFlex), mBoxOrient(aCopy.mBoxOrient),
     mBoxPack(aCopy.mBoxPack), mBoxOrdinal(aCopy.mBoxOrdinal),
     mBoxShrink(aCopy.mBoxShrink), mBoxAlignSelf(aCopy.mBoxAlignSelf),
-    mBoxBasis(aCopy.mBoxBasis)
+    mBoxBasis(aCopy.mBoxBasis),
+    mGridCols(aCopy.mGridCols),
+    mGridRows(aCopy.mGridRows),
+    mGridAreas(aCopy.mGridAreas),
+    mGridAutoRows(aCopy.mGridAutoRows),
+    mGridFlow(aCopy.mGridFlow),
+    mGridColumn(aCopy.mGridColumn),
+    mGridRow(aCopy.mGridRow),
+    mGridArea(aCopy.mGridArea),
+    mRowGap(aCopy.mRowGap), mJustifyItems(aCopy.mJustifyItems)
 {
   MOZ_COUNT_CTOR(nsCSSXUL);
 }

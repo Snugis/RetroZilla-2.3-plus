@@ -827,6 +827,7 @@ struct nsStyleDisplay : public nsStyleStruct {
   PRBool IsBlockLevel() const {return (NS_STYLE_DISPLAY_BLOCK == mDisplay) ||
                                       (NS_STYLE_DISPLAY_LIST_ITEM == mDisplay) ||
                                       (NS_STYLE_DISPLAY_FLEX == mDisplay) ||
+                                      (NS_STYLE_DISPLAY_CSS_GRID == mDisplay) ||
                                       (NS_STYLE_DISPLAY_TABLE == mDisplay);}
 
   PRBool IsFloating() const {
@@ -1226,6 +1227,17 @@ struct nsStyleXUL : public nsStyleStruct {
   float         mBoxShrink;             // [reset] flex-shrink
   PRUint8       mBoxAlignSelf;          // [reset] align-self
   nsStyleCoord  mBoxBasis;              // [reset] flex-basis: coord, percent, auto
+  nsStyleCoord  mRowGap;                // [reset]
+  PRUint8       mJustifyItems;          // [reset] like align-self
+  // [reset] CSS grid, as written; null if not set
+  nsCOMPtr<nsIAtom> mGridCols;
+  nsCOMPtr<nsIAtom> mGridRows;
+  nsCOMPtr<nsIAtom> mGridAreas;
+  nsCOMPtr<nsIAtom> mGridAutoRows;
+  nsCOMPtr<nsIAtom> mGridFlow;
+  nsCOMPtr<nsIAtom> mGridColumn;
+  nsCOMPtr<nsIAtom> mGridRow;
+  nsCOMPtr<nsIAtom> mGridArea;
 };
 
 struct nsStyleColumn : public nsStyleStruct {

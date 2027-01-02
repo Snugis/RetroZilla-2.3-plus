@@ -914,6 +914,7 @@ protected:
   // property (align-items, justify-content, flex-grow and flex-direction are
   // aliases, see nsCSSProps.cpp)
   PRBool ParseFlex(nsresult& aErrorCode);
+  PRBool ParseGridText(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseOrder(nsresult& aErrorCode);
   // "flex-wrap" (aFlow false) or "flex-flow"
   PRBool ParseFlexWrap(nsresult& aErrorCode, PRBool aFlow);
@@ -5564,6 +5565,32 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
     return ParseOutlineRadius(aErrorCode);
   case eCSSProperty_box_rest:
     return PR_FALSE;   // only set through "flex"
+  case eCSSProperty_gap: {
+    nsCSSValue row, column;
+    if (!ParsePositiveVariant(aErrorCode, row, VARIANT_HL, nsnull))
+      return PR_FALSE;
+    if (!ParsePositiveVariant(aErrorCode, column, VARIANT_HL, nsnull))
+      column = row;
+    if (!ExpectEndProperty(aErrorCode, PR_TRUE))
+      return PR_FALSE;
+    AppendValue(eCSSProperty_row_gap, row);
+    AppendValue(eCSSProperty__moz_column_gap, column);
+    return PR_TRUE;
+  }
+  case eCSSProperty_place_items: {
+    nsCSSValue align, justify;
+    if (!ParseVariant(aErrorCode, align, VARIANT_HK,
+                      nsCSSProps::kBoxAlignKTable))
+      return PR_FALSE;
+    if (!ParseVariant(aErrorCode, justify, VARIANT_HK,
+                      nsCSSProps::kAlignSelfKTable))
+      justify = align;
+    if (!ExpectEndProperty(aErrorCode, PR_TRUE))
+      return PR_FALSE;
+    AppendValue(eCSSProperty_box_align, align);
+    AppendValue(eCSSProperty_justify_items, justify);
+    return PR_TRUE;
+  }
   case eCSSProperty_inset: {
     static const nsCSSProperty kInsetIDs[] = {
       eCSSProperty_top, eCSSProperty_right,
@@ -5736,6 +5763,8 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_image_region:
   case eCSSProperty_inset:
   case eCSSProperty_box_rest:
+  case eCSSProperty_gap:
+  case eCSSProperty_place_items:
   case eCSSProperty_list_style:
   case eCSSProperty_margin:
   case eCSSProperty_margin_end:
@@ -5866,6 +5895,20 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
     return ParsePositiveVariant(aErrorCode, aValue, VARIANT_HN, nsnull);
   case eCSSProperty_box_basis:
     return ParsePositiveVariant(aErrorCode, aValue, VARIANT_AHLP, nsnull);
+  case eCSSProperty_row_gap:
+    return ParsePositiveVariant(aErrorCode, aValue, VARIANT_HL, nsnull);
+  case eCSSProperty_justify_items:
+    return ParseVariant(aErrorCode, aValue, VARIANT_HK,
+                        nsCSSProps::kAlignSelfKTable);
+  case eCSSProperty_grid_cols:
+  case eCSSProperty_grid_rows:
+  case eCSSProperty_grid_areas:
+  case eCSSProperty_grid_auto_rows:
+  case eCSSProperty_grid_flow:
+  case eCSSProperty_grid_column:
+  case eCSSProperty_grid_row:
+  case eCSSProperty_grid_area:
+    return ParseGridText(aErrorCode, aValue);
   case eCSSProperty_box_align_self:
     return ParseVariant(aErrorCode, aValue, VARIANT_HK,
                         nsCSSProps::kAlignSelfKTable);
@@ -7165,6 +7208,31 @@ PRBool CSSParserImpl::ParseOutline(nsresult& aErrorCode)
  * -moz-box-pack, and order is folded into -moz-box-ordinal-group (see
  * nsIBox::AddCSSOrdinal).
  */
+// The grid properties are kept as written: nsFlexFrame reads them, where the
+// sizes they refer to are known.
+PRBool CSSParserImpl::ParseGridText(nsresult& aErrorCode, nsCSSValue& aValue)
+{
+  nsAutoString text;
+  while (GetToken(aErrorCode, PR_FALSE)) {
+    if (mToken.IsSymbol(';') || mToken.IsSymbol('!') || mToken.IsSymbol('}') ||
+        mToken.IsSymbol('{')) {
+      UngetToken();
+      break;
+    }
+    if (eCSSToken_WhiteSpace == mToken.mType)
+      text.Append(PRUnichar(' '));
+    else
+      mToken.AppendToString(text);
+    if (text.Length() > 4000)
+      return PR_FALSE;
+  }
+  text.Trim(" ");
+  if (text.IsEmpty())
+    return PR_FALSE;
+  aValue.SetStringValue(text, eCSSUnit_String);
+  return PR_TRUE;
+}
+
 PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
 {
   // flex: none | auto | initial | <grow> [<shrink>] [<basis>] | <basis>
