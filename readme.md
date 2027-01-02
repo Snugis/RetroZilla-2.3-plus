@@ -154,7 +154,8 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   Animations play like animated GIFs, with full transparency. An image appears once it has been
   downloaded completely; all frames of an animation are decoded at once and kept in memory, and
   an animation of more than 4 million pixels in total shows only its first frame
-* github.com: GitHub fills the commit messages and dates of its file lists from module scripts,
+* github.com: GitHub fills the commit messages and dates of its file lists, and the side column
+  (releases, contributors, languages), from module scripts,
   which this engine does not run. A small built-in script, active on github.com only, fills them
   from the same data. It depends on the layout of GitHub's pages and may stop working when that
   changes
