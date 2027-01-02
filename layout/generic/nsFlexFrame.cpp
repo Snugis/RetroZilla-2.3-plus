@@ -939,6 +939,44 @@ RZPlacement(const nsStyleXUL* aStyle, const RZGridArea* aAreas, int aAreaCount,
     RZGridParseLine(row.get(), aRows, &aItem.row, &aItem.rowSpan);
 }
 
+// There is no display: contents. Pages use it for a wrapper whose children
+// name areas of the grid around it; without help the wrapper would be placed
+// as one more item, in whatever cell is free. Give it the rectangle around
+// the areas its children name instead.
+static void
+RZPlaceWrapper(nsIFrame* aWrapper, const RZGridArea* aAreas, int aAreaCount,
+               RZGridItem& aItem)
+{
+  const nsStyleXUL* own = aWrapper->GetStyleXUL();
+  if (aItem.col >= 0 || aItem.row >= 0 || *RZText(own->mGridArea) ||
+      *RZText(own->mGridColumn) || *RZText(own->mGridRow) ||
+      RZ_IS_FLEX_CONTAINER(aWrapper->GetStyleDisplay()->mDisplay))
+    return;
+
+  int left = RZG_MAX_TRACKS, top = RZG_MAX_TRACKS, right = 0, bottom = 0;
+  for (nsIFrame* kid = aWrapper->GetFirstChild(nsnull); kid;
+       kid = kid->GetNextSibling()) {
+    const char* name = RZText(kid->GetStyleXUL()->mGridArea);
+    if (!*name)
+      continue;
+    for (int i = 0; i < aAreaCount; ++i) {
+      if (!strcmp(aAreas[i].name, name)) {
+        left = PR_MIN(left, aAreas[i].col);
+        top = PR_MIN(top, aAreas[i].row);
+        right = PR_MAX(right, aAreas[i].col + aAreas[i].colSpan);
+        bottom = PR_MAX(bottom, aAreas[i].row + aAreas[i].rowSpan);
+        break;
+      }
+    }
+  }
+  if (right) {
+    aItem.col = left;
+    aItem.row = top;
+    aItem.colSpan = right - left;
+    aItem.rowSpan = bottom - top;
+  }
+}
+
 // the size of the tracks an item spans, and where they start
 static nscoord
 RZSpanSize(const int* aSizes, const nscoord* aStarts, int aStart, int aSpan)
@@ -1036,6 +1074,8 @@ nsFlexFrame::LayoutGrid(nsPresContext* aPresContext,
   for (i = 0; i < aCount; ++i) {
     RZPlacement(aItems[i]->frame->GetStyleXUL(), work->areas, areaCount,
                 columns, rows, places[i]);
+    if (areaCount)
+      RZPlaceWrapper(aItems[i]->frame, work->areas, areaCount, places[i]);
   }
   const char* flow = RZText(style->mGridFlow);
   PRBool columnFlow = strstr(flow, "column") != nsnull;
