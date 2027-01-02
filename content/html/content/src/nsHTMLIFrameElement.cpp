@@ -44,7 +44,15 @@
 #include "nsDOMError.h"
 #include "nsRuleData.h"
 
+#ifdef MOZ_SVG
+#include "nsIDOMGetSVGDocument.h"
+#include "nsIDOMSVGDocument.h"
+#endif
+
 class nsHTMLIFrameElement : public nsGenericHTMLFrameElement,
+#ifdef MOZ_SVG
+                            public nsIDOMGetSVGDocument,
+#endif
                             public nsIDOMHTMLIFrameElement
 {
 public:
@@ -62,6 +70,19 @@ public:
 
   // nsIDOMHTMLElement
   NS_FORWARD_NSIDOMHTMLELEMENT(nsGenericHTMLFrameElement::)
+
+#ifdef MOZ_SVG
+  // nsIDOMGetSVGDocument
+  NS_IMETHOD GetSVGDocument(nsIDOMSVGDocument** aResult)
+  {
+    *aResult = nsnull;
+    nsCOMPtr<nsIDOMDocument> doc;
+    nsresult rv = GetContentDocument(getter_AddRefs(doc));
+    if (NS_SUCCEEDED(rv) && doc)
+      CallQueryInterface(doc, aResult);
+    return rv;
+  }
+#endif
 
   // nsIDOMHTMLIFrameElement
   NS_DECL_NSIDOMHTMLIFRAMEELEMENT
@@ -94,6 +115,9 @@ NS_IMPL_RELEASE(nsHTMLIFrameElement)
 // QueryInterface implementation for nsHTMLIFrameElement
 NS_HTML_CONTENT_INTERFACE_MAP_BEGIN(nsHTMLIFrameElement, nsGenericHTMLFrameElement)
   NS_INTERFACE_MAP_ENTRY(nsIDOMHTMLIFrameElement)
+#ifdef MOZ_SVG
+  NS_INTERFACE_MAP_ENTRY(nsIDOMGetSVGDocument)
+#endif
   NS_INTERFACE_MAP_ENTRY_CONTENT_CLASSINFO(HTMLIFrameElement)
 NS_HTML_CONTENT_INTERFACE_MAP_END
 

@@ -309,6 +309,7 @@
 #include "nsIDOMNSRange.h"
 #include "nsIDOMRangeException.h"
 #include "nsIDOMTreeWalker.h"
+#include "nsIDOMNodeIterator.h"
 #include "nsIDOMXULDocument.h"
 #include "nsIDOMXULElement.h"
 #include "nsIDOMXULCommandDispatcher.h"
@@ -1124,6 +1125,9 @@ static nsDOMClassInfoData sClassInfoData[] = {
 
   NS_DEFINE_CLASSINFO_DATA(ClientRectList, nsClientRectListSH,
                            ARRAY_SCRIPTABLE_FLAGS)
+
+  NS_DEFINE_CLASSINFO_DATA(NodeIterator, nsDOMGCParticipantSH,
+                           GCPARTICIPANT_SCRIPTABLE_FLAGS)
 };
 
 // Objects that shuld be constructable through |new Name();|
@@ -2095,6 +2099,9 @@ nsDOMClassInfo::Init()
 
   DOM_CLASSINFO_MAP_BEGIN(HTMLIFrameElement, nsIDOMHTMLIFrameElement)
     DOM_CLASSINFO_MAP_ENTRY(nsIDOMHTMLIFrameElement)
+#ifdef MOZ_SVG
+    DOM_CLASSINFO_MAP_ENTRY(nsIDOMGetSVGDocument)
+#endif
     DOM_CLASSINFO_MAP_ENTRY(nsIDOMNSHTMLFrameElement)
     DOM_CLASSINFO_GENERIC_HTML_MAP_ENTRIES
   DOM_CLASSINFO_MAP_END
@@ -2169,6 +2176,9 @@ nsDOMClassInfo::Init()
 
   DOM_CLASSINFO_MAP_BEGIN(HTMLObjectElement, nsIDOMHTMLObjectElement)
     DOM_CLASSINFO_MAP_ENTRY(nsIDOMHTMLObjectElement)
+#ifdef MOZ_SVG
+    DOM_CLASSINFO_MAP_ENTRY(nsIDOMGetSVGDocument)
+#endif
     DOM_CLASSINFO_GENERIC_HTML_MAP_ENTRIES
   DOM_CLASSINFO_MAP_END
 
@@ -2988,6 +2998,10 @@ nsDOMClassInfo::Init()
 
   DOM_CLASSINFO_MAP_BEGIN(ClientRect, nsIDOMClientRect)
     DOM_CLASSINFO_MAP_ENTRY(nsIDOMClientRect)
+  DOM_CLASSINFO_MAP_END
+
+  DOM_CLASSINFO_MAP_BEGIN(NodeIterator, nsIDOMNodeIterator)
+    DOM_CLASSINFO_MAP_ENTRY(nsIDOMNodeIterator)
   DOM_CLASSINFO_MAP_END
 
   DOM_CLASSINFO_MAP_BEGIN(ClientRectList, nsIDOMClientRectList)
@@ -6251,6 +6265,19 @@ static const char kDOM4ShimSource[] =
   "    } catch (e9) { }\n"
   "  }\n"
   "}\n"
+  "/* createNodeIterator / createTreeWalker: only the root is required. */\n"
+  "function traversal(name) {\n"
+  "  var p = Object.getPrototypeOf(doc), own = p && p[name];\n"
+  "  if (!own) return;\n"
+  "  try {\n"
+  "    p[name] = function (root, show, filter, expand) {\n"
+  "      return own.call(this, root, show === undefined ? 0xFFFFFFFF : show,\n"
+  "                      filter || null, !!expand);\n"
+  "    };\n"
+  "  } catch (e10) { }\n"
+  "}\n"
+  "traversal('createNodeIterator');\n"
+  "traversal('createTreeWalker');\n"
   "return true;\n";
 
 /*

@@ -894,6 +894,10 @@ nsXPCWrappedJSClass::CleanupPointerTypeObject(const nsXPTType& type,
     }
 }
 
+// in xpcthrower.cpp
+extern void xpc_KeepFilterException(JSContext* cx, jsval aThrown,
+                                    nsIException* aException);
+
 nsresult
 nsXPCWrappedJSClass::CheckForException(XPCCallContext & ccx,
                                        const char * aPropertyName,
@@ -919,6 +923,9 @@ nsXPCWrappedJSClass::CheckForException(XPCCallContext & ccx,
         if(!xpc_exception)
             XPCConvert::JSValToXPCException(ccx, js_exception, anInterfaceName,
                                             aPropertyName, getter_AddRefs(xpc_exception));
+
+        if(xpc_exception && !strcmp(anInterfaceName, "nsIDOMNodeFilter"))
+            xpc_KeepFilterException(cx, js_exception, xpc_exception);
 
         /* cleanup and set failed even if we can't build an exception */
         if(!xpc_exception)

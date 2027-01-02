@@ -51,9 +51,17 @@
 #include "nsIPluginInstanceInternal.h"
 #include "nsIPluginElement.h"
 
+#ifdef MOZ_SVG
+#include "nsIDOMGetSVGDocument.h"
+#include "nsIDOMSVGDocument.h"
+#endif
+
 class nsHTMLObjectElement : public nsGenericHTMLFormElement,
                             public nsImageLoadingContent,
                             public nsIPluginElement,
+#ifdef MOZ_SVG
+                            public nsIDOMGetSVGDocument,
+#endif
                             public nsIDOMHTMLObjectElement
 {
 public:
@@ -74,6 +82,19 @@ public:
 
   // nsIDOMHTMLElement
   NS_FORWARD_NSIDOMHTMLELEMENT(nsGenericHTMLFormElement::)
+
+#ifdef MOZ_SVG
+  // nsIDOMGetSVGDocument
+  NS_IMETHOD GetSVGDocument(nsIDOMSVGDocument** aResult)
+  {
+    *aResult = nsnull;
+    nsCOMPtr<nsIDOMDocument> doc;
+    nsresult rv = GetContentDocument(getter_AddRefs(doc));
+    if (NS_SUCCEEDED(rv) && doc)
+      CallQueryInterface(doc, aResult);
+    return rv;
+  }
+#endif
 
   // nsIDOMHTMLObjectElement
   NS_DECL_NSIDOMHTMLOBJECTELEMENT
@@ -142,6 +163,9 @@ NS_IMPL_RELEASE_INHERITED(nsHTMLObjectElement, nsGenericElement)
 NS_HTML_CONTENT_INTERFACE_MAP_BEGIN(nsHTMLObjectElement,
                                     nsGenericHTMLFormElement)
   NS_INTERFACE_MAP_ENTRY(nsIDOMHTMLObjectElement)
+#ifdef MOZ_SVG
+  NS_INTERFACE_MAP_ENTRY(nsIDOMGetSVGDocument)
+#endif
   NS_INTERFACE_MAP_ENTRY(imgIDecoderObserver)
   NS_INTERFACE_MAP_ENTRY(imgIDecoderObserver_MOZILLA_1_8_BRANCH)
   NS_INTERFACE_MAP_ENTRY(nsIImageLoadingContent)

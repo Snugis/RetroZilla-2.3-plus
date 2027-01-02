@@ -378,6 +378,9 @@ enum nsDOMClassInfoID {
   eDOMClassInfo_ClientRect_id,
   eDOMClassInfo_ClientRectList_id,
 
+  // NodeIterator (DOM Traversal)
+  eDOMClassInfo_NodeIterator_id,
+
   // This one better be the last one in this list
   eDOMClassInfoIDCount
 };

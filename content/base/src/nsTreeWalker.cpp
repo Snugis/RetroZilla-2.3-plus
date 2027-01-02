@@ -385,7 +385,7 @@ nsTreeWalker::NextSiblingOf(nsIDOMNode* aNode,
         NS_ENSURE_SUCCESS(rv, rv);
 
         // Search siblings
-        ChildOf(parent, childNum, aReversed, aIndexPos, _retval);
+        rv = ChildOf(parent, childNum, aReversed, aIndexPos, _retval);
         NS_ENSURE_SUCCESS(rv, rv);
 
         if (*_retval)
@@ -460,7 +460,8 @@ nsTreeWalker::NextInDocumentOrderOf(nsIDOMNode* aNode,
 
         // Search siblings
         nsCOMPtr<nsIDOMNode> sibling;
-        ChildOf(parent, childNum, aReversed, aIndexPos, getter_AddRefs(sibling));
+        rv = ChildOf(parent, childNum, aReversed, aIndexPos,
+                     getter_AddRefs(sibling));
         NS_ENSURE_SUCCESS(rv, rv);
 
         if (sibling) {

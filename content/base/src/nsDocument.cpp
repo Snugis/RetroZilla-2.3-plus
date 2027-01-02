@@ -79,6 +79,7 @@
 #include "nsIDOMComment.h"
 #include "nsDOMDocumentType.h"
 #include "nsTreeWalker.h"
+#include "nsNodeIterator.h"
 
 #include "nsIServiceManager.h"
 
@@ -3275,7 +3276,19 @@ nsDocument::CreateNodeIterator(nsIDOMNode *aRoot,
                                PRBool aEntityReferenceExpansion,
                                nsIDOMNodeIterator **_retval)
 {
-  return NS_ERROR_NOT_IMPLEMENTED;
+  *_retval = nsnull;
+
+  if (!aRoot) {
+    return NS_ERROR_DOM_NOT_SUPPORTED_ERR;
+  }
+
+  nsresult rv = nsContentUtils::CheckSameOrigin(this, aRoot);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+
+  return NS_NewNodeIterator(aRoot, aWhatToShow, aFilter,
+                            aEntityReferenceExpansion, _retval);
 }
 
 NS_IMETHODIMP

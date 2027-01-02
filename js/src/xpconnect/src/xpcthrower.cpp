@@ -61,6 +61,23 @@ XPCThrower::Throw(nsresult rv, JSContext* cx)
  * same sort of exception, and if we are, don't clobber the old one. ccx
  * should be the current call context.
  */
+// What a DOM node filter threw. nsTreeWalker and nsNodeIterator only pass a
+// result code up, and the script that called them has to get its own value
+// back, not an XPConnect exception describing it.
+static jsval sFilterThrown = JSVAL_NULL;
+static nsIException* sFilterException = nsnull;
+
+void
+xpc_KeepFilterException(JSContext* cx, jsval aThrown, nsIException* aException)
+{
+    if(sFilterException)
+        JS_RemoveRoot(cx, &sFilterThrown);
+    sFilterThrown = aThrown;
+    sFilterException = aException;
+    if(!JS_AddNamedRoot(cx, &sFilterThrown, "DOM node filter exception"))
+        sFilterException = nsnull;
+}
+
 // static
 JSBool
 XPCThrower::CheckForPendingException(nsresult result, XPCCallContext &ccx)
@@ -78,6 +95,16 @@ XPCThrower::CheckForPendingException(nsresult result, XPCCallContext &ccx)
     nsresult e_result;
     if(NS_FAILED(e->GetResult(&e_result)) || e_result != result)
         return JS_FALSE;
+
+    if(sFilterException && sFilterException == e.get())
+    {
+        JSContext* cx = ccx.GetJSContext();
+        JS_SetPendingException(cx, sFilterThrown);
+        JS_RemoveRoot(cx, &sFilterThrown);
+        sFilterThrown = JSVAL_NULL;
+        sFilterException = nsnull;
+        return JS_TRUE;
+    }
 
     if(!ThrowExceptionObject(ccx, e))
         JS_ReportOutOfMemory(ccx);
