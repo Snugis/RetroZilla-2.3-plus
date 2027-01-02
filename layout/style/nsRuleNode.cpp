@@ -40,6 +40,7 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "nsRuleNode.h"
+#include "nsRZWebFonts.h"
 #include "nscore.h"
 #include "nsIServiceManager.h"
 #include "nsIDeviceContext.h"
@@ -2205,6 +2206,8 @@ nsRuleNode::ComputeFontData(nsStyleStruct* aStartStruct,
     // then we use the document fonts anyway
     useDocumentFonts =
       mPresContext->GetCachedBoolPref(kPresContext_UseDocumentFonts);
+    if (useDocumentFonts && !generic)
+      nsRZWebFonts::Apply(mPresContext, font->mFont.name);
   }
 
   // See if we are in the chrome

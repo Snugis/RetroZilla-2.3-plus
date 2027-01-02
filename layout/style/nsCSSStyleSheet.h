@@ -58,6 +58,8 @@ class nsMediaList;
 // CSS Style Sheet Inner Data Container
 //
 
+struct RZFontFace;
+
 class nsCSSStyleSheetInner {
 public:
   nsCSSStyleSheetInner(nsICSSStyleSheet* aParentSheet);
@@ -76,6 +78,7 @@ public:
   nsCOMPtr<nsIURI>       mBaseURI; // for resolving relative URIs
   nsISupportsArray*      mOrderedRules;
   nsAutoPtr<nsXMLNameSpaceMap> mNameSpaceMap;
+  nsVoidArray            mFontFaces; // of RZFontFace*, owned
   PRPackedBool           mComplete;
 };
 
@@ -155,6 +158,10 @@ public:
   NS_IMETHOD StyleSheetLoaded(nsICSSStyleSheet*aSheet, PRBool aNotify);
   
   nsresult EnsureUniqueInner();
+
+  // @font-face rules of this sheet (see nsRZWebFonts)
+  PRBool RZAddFontFace(RZFontFace* aFace);
+  const nsVoidArray* RZFontFaces() const;
 
   // nsIDOMStyleSheet interface
   NS_DECL_NSIDOMSTYLESHEET

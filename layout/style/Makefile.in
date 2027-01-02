@@ -69,6 +69,7 @@ REQUIRES	= xpcom \
 		  intl \
 		  pref \
 		  imglib2 \
+		  zlib \
 		  $(NULL)
 
 EXPORTS		= \
@@ -147,6 +148,9 @@ CPPSRCS		= \
 		nsInspectorCSSUtils.cpp \
 		nsLayoutStylesheetCache.cpp \
 		nsROCSSPrimitiveValue.cpp \
+		nsRZWebFonts.cpp \
+		rzSFNT.cpp \
+		rzWOFF.cpp \
 		nsRuleNode.cpp \
 		nsStyleContext.cpp \
 		nsStyleCoord.cpp \

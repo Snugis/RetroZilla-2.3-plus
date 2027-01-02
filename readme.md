@@ -155,6 +155,13 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   paddings, and in the width of a table and of columns and first-row cells of a
   `table-layout: fixed` table. Automatic table layout ignores such a column width, and in font
   sizes the declaration is still dropped
+* web fonts (`@font-face`): TrueType, OpenType and WOFF, downloaded only when an element uses
+  the family. Each file is renamed and registered privately with GDI (on Windows 9x through a
+  temporary file that other programs can see). WOFF2, EOT and SVG fonts cannot be read; of a
+  family only the regular face is loaded, and GDI fakes bold and italic. Ligature icon fonts
+  (Material Icons) show icons on Windows 10; older systems are likely to show the words.
+  **The font file is parsed by Windows itself**: on a system that no longer gets security fixes,
+  set `gfx.downloadable_fonts.enabled` to `false` in `about:config`
 * WebP images (lossy, lossless, transparency), decoded by the bundled libwebp 1.6.0 (BSD
   licence, `modules/libpr0n/decoders/webp/libwebp`). Image requests now send `Accept: image/webp`.
   Animations play like animated GIFs, with full transparency. An image appears once it has been

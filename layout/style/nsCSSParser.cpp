@@ -41,6 +41,8 @@
  * ***** END LICENSE BLOCK ***** */
 #include "nsICSSParser.h"
 #include "nsCSSVars.h"
+#include "nsCSSStyleSheet.h"
+#include "nsRZWebFonts.h"
 #include "nsRuleWalker.h"
 #include "nsRuleNode.h"
 #include "nsIStyleRule.h"
@@ -2611,10 +2613,149 @@ PRBool CSSParserImpl::ProcessNameSpace(nsresult& aErrorCode, const nsString& aPr
   return result;
 }
 
+// Whether a unicode-range value covers the Latin letters.  The value is
+// only glanced at: one of its ranges has to start at 0.
+static PRBool
+RZHasLatinRange(const nsString& aValue)
+{
+  return aValue.Find("U+0000", PR_TRUE) >= 0 ||
+         aValue.Find("U+0-", PR_TRUE) >= 0 ||
+         aValue.Find("U+00??", PR_TRUE) >= 0;
+}
+
+// @font-face keeps no rule object: what the fonts need is noted in the sheet
+// (see nsRZWebFonts).  A rule that cannot be read is skipped as a whole.
 PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAppendFunc, void* aData)
 {
-  // XXX not yet implemented
-  return PR_FALSE;
+  if (!ExpectSymbol(aErrorCode, '{', PR_TRUE) || !mSheet)
+    return PR_FALSE;
+
+  RZFontFace* face = new RZFontFace;
+  if (!face)
+    return PR_FALSE;
+  face->mRegular = PR_TRUE;
+  face->mLatin = PR_TRUE;
+
+  nsCSSToken* tk = &mToken;
+  for (;;) {
+    if (!GetToken(aErrorCode, PR_TRUE))
+      break;                                   // end of the sheet
+    if (tk->IsSymbol('}'))
+      break;
+    if (tk->IsSymbol(';'))
+      continue;
+    if (eCSSToken_Ident != tk->mType) {
+      UngetToken();
+      SkipDeclaration(aErrorCode, PR_TRUE);
+      continue;
+    }
+    nsAutoString name(tk->mIdent);
+    ToLowerCase(name);
+    if (!ExpectSymbol(aErrorCode, ':', PR_TRUE)) {
+      SkipDeclaration(aErrorCode, PR_TRUE);
+      continue;
+    }
+
+    if (name.EqualsLiteral("font-family")) {
+      face->mFamily.Truncate();
+      while (GetToken(aErrorCode, PR_TRUE)) {
+        if (eCSSToken_String != tk->mType && eCSSToken_Ident != tk->mType) {
+          UngetToken();
+          break;
+        }
+        if (!face->mFamily.IsEmpty())
+          face->mFamily.Append(PRUnichar(' '));
+        face->mFamily.Append(tk->mIdent);
+      }
+    }
+    else if (name.EqualsLiteral("src")) {
+      face->mURLs.Clear();
+      while (GetToken(aErrorCode, PR_TRUE)) {
+        if (tk->IsSymbol(','))
+          continue;
+        if (eCSSToken_Function == tk->mType &&
+            tk->mIdent.LowerCaseEqualsLiteral("local")) {
+          if (ExpectSymbol(aErrorCode, '(', PR_FALSE))
+            SkipUntil(aErrorCode, ')'); // installed fonts: use the list
+          continue;
+        }
+        if (eCSSToken_Function != tk->mType ||
+            !tk->mIdent.LowerCaseEqualsLiteral("url")) {
+          UngetToken();
+          break;
+        }
+        if (!ExpectSymbol(aErrorCode, '(', PR_FALSE) ||
+            !GetURLToken(aErrorCode, PR_TRUE) ||
+            (eCSSToken_String != tk->mType && eCSSToken_URL != tk->mType))
+          break;
+        nsAutoString url(tk->mIdent);
+        if (!ExpectSymbol(aErrorCode, ')', PR_TRUE))
+          break;
+        nsAutoString format;
+        if (GetToken(aErrorCode, PR_TRUE)) {
+          if (eCSSToken_Function == tk->mType &&
+              tk->mIdent.LowerCaseEqualsLiteral("format")) {
+            if (ExpectSymbol(aErrorCode, '(', PR_TRUE) &&
+                GetToken(aErrorCode, PR_TRUE)) {
+              format = tk->mIdent;
+              SkipUntil(aErrorCode, ')');
+            }
+          }
+          else {
+            UngetToken();
+          }
+        }
+        ToLowerCase(format);
+        if (format.IsEmpty() || format.EqualsLiteral("truetype") ||
+            format.EqualsLiteral("opentype") ||
+            format.EqualsLiteral("woff")) {
+          // IE's .eot, SVG fonts and WOFF2 cannot be read
+          nsAutoString lower(url);
+          ToLowerCase(lower);
+          if (lower.Find(".eot") < 0 && lower.Find(".svg") < 0 &&
+              lower.Find(".woff2") < 0) {
+            nsCOMPtr<nsIURI> uri;
+            nsCAutoString spec;
+            if (NS_SUCCEEDED(NS_NewURI(getter_AddRefs(uri), url, nsnull,
+                                       mBaseURL)) &&
+                NS_SUCCEEDED(uri->GetSpec(spec)))
+              face->mURLs.AppendCString(spec);
+          }
+        }
+      }
+    }
+    else if (name.EqualsLiteral("font-weight") ||
+             name.EqualsLiteral("font-style") ||
+             name.EqualsLiteral("unicode-range")) {
+      nsAutoString value;
+      mScanner.ReadRawValue(aErrorCode, PR_TRUE, value);
+      ToLowerCase(value);
+      value.Trim(" \t\r\n");
+      if (name.EqualsLiteral("unicode-range")) {
+        face->mLatin = RZHasLatinRange(value);
+      }
+      else if (name.EqualsLiteral("font-style")) {
+        if (!value.EqualsLiteral("normal"))
+          face->mRegular = PR_FALSE;
+      }
+      else {
+        PRInt32 error = 0;
+        PRInt32 weight = value.ToInteger(&error);
+        // "100 900" (a variable font) starts at a low weight and passes
+        if (value.EqualsLiteral("bold") || value.EqualsLiteral("bolder") ||
+            (!error && weight > 500))
+          face->mRegular = PR_FALSE;
+      }
+    }
+    // whatever is left of this declaration
+    SkipDeclaration(aErrorCode, PR_TRUE);
+  }
+
+  nsCSSStyleSheet* sheet = NS_STATIC_CAST(nsCSSStyleSheet*, NS_STATIC_CAST(nsICSSStyleSheet*, mSheet));
+  if (face->mFamily.IsEmpty() || !face->mURLs.Count() ||
+      !sheet->RZAddFontFace(face))
+    delete face;
+  return PR_TRUE;
 }
 
 PRBool CSSParserImpl::ParsePageRule(nsresult& aErrorCode, RuleAppendFunc aAppendFunc, void* aData)

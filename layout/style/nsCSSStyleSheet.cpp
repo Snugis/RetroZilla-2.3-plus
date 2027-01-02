@@ -39,6 +39,7 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "nsCSSStyleSheet.h"
+#include "nsRZWebFonts.h"
 
 #define PL_ARENA_CONST_ALIGN_MASK 7
 #define NS_RULEHASH_ARENA_BLOCK_SIZE (256)
@@ -1462,6 +1463,18 @@ nsCSSStyleSheetInner::nsCSSStyleSheetInner(nsCSSStyleSheetInner& aCopy,
 {
   MOZ_COUNT_CTOR(nsCSSStyleSheetInner);
   mSheets.AppendElement(aParentSheet);
+  for (PRInt32 i = 0; i < aCopy.mFontFaces.Count(); ++i) {
+    RZFontFace* face =
+      NS_STATIC_CAST(RZFontFace*, aCopy.mFontFaces.ElementAt(i));
+    RZFontFace* copy = new RZFontFace;
+    if (copy) {
+      copy->mFamily = face->mFamily;
+      copy->mURLs = face->mURLs;
+      copy->mRegular = face->mRegular;
+      copy->mLatin = face->mLatin;
+      mFontFaces.AppendElement(copy);
+    }
+  }
   if (aCopy.mOrderedRules) {
     NS_NewISupportsArray(&mOrderedRules);
     if (mOrderedRules) {
@@ -1478,6 +1491,8 @@ nsCSSStyleSheetInner::nsCSSStyleSheetInner(nsCSSStyleSheetInner& aCopy,
 nsCSSStyleSheetInner::~nsCSSStyleSheetInner()
 {
   MOZ_COUNT_DTOR(nsCSSStyleSheetInner);
+  for (PRInt32 i = 0; i < mFontFaces.Count(); ++i)
+    delete NS_STATIC_CAST(RZFontFace*, mFontFaces.ElementAt(i));
   if (mOrderedRules) {
     mOrderedRules->EnumerateForwards(SetStyleSheetReference, nsnull);
     NS_RELEASE(mOrderedRules);
@@ -1795,7 +1810,23 @@ nsCSSStyleSheet::HasRules() const
 {
   PRInt32 count;
   StyleRuleCount(count);
-  return count != 0;
+  // a sheet of @font-face rules alone has to restyle the document too
+  return count != 0 || (mInner && mInner->mFontFaces.Count() != 0);
+}
+
+PRBool
+nsCSSStyleSheet::RZAddFontFace(RZFontFace* aFace)
+{
+  if (!mInner || !mInner->mFontFaces.AppendElement(aFace))
+    return PR_FALSE;
+  nsRZWebFonts::sHasFaces = PR_TRUE;
+  return PR_TRUE;
+}
+
+const nsVoidArray*
+nsCSSStyleSheet::RZFontFaces() const
+{
+  return mInner ? &mInner->mFontFaces : nsnull;
 }
 
 NS_IMETHODIMP

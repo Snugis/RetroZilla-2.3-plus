@@ -36,6 +36,7 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "nsLayoutStatics.h"
+#include "nsRZWebFonts.h"
 #include "nscore.h"
 
 #include "nsAttrValue.h"
@@ -202,6 +203,7 @@ nsLayoutStatics::Shutdown()
   nsEventListenerManager::Shutdown();
   nsContentList::Shutdown();
   nsComputedDOMStyle::Shutdown();
+  nsRZWebFonts::Shutdown();
   CSSLoaderImpl::Shutdown();
 #ifdef DEBUG
   nsFrame::DisplayReflowShutdown();

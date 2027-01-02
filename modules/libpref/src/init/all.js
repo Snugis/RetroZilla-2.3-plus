@@ -997,6 +997,10 @@ pref("layout.frames.force_resizability", false);
 // pref to report CSS errors to the error console
 pref("layout.css.report_errors", true);
 
+// Fonts that pages declare with @font-face.  The Windows font code reads the
+// downloaded files, so turn this off on a system that no longer gets fixes.
+pref("gfx.downloadable_fonts.enabled", true);
+
 // pref to permit users to make verified SOAP calls by default
 pref("capability.policy.default.SOAPCall.invokeVerifySourceHeader", "allAccess");
 
