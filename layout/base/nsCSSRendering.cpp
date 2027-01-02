@@ -1609,6 +1609,31 @@ PRBool GetBGColorForHTMLElement( nsPresContext *aPresContext,
 ((a==NS_STYLE_BORDER_STYLE_BG_INSET) || (a==NS_STYLE_BORDER_STYLE_BG_OUTSET)\
                                      || (a==NS_STYLE_BORDER_STYLE_BG_SOLID))
 
+// The drawing code has no alpha channel. Mix a translucent colour with the
+// background colour it would show on: that of aContext or of the nearest
+// ancestor that has one, else white. Content underneath is still covered.
+static nscolor
+RZOpaqueColor(nscolor aColor, nsStyleContext* aContext)
+{
+  PRUint32 alpha = NS_GET_A(aColor);
+  if (alpha == 255)
+    return aColor;
+
+  nscolor under = NS_RGB(255, 255, 255);
+  for (nsStyleContext* context = aContext; context;
+       context = context->GetParent()) {
+    const nsStyleBackground* bg = context->GetStyleBackground();
+    if (!(bg->mBackgroundFlags & NS_STYLE_BG_COLOR_TRANSPARENT)) {
+      under = RZOpaqueColor(bg->mBackgroundColor, context->GetParent());
+      break;
+    }
+  }
+  PRUint32 rest = 255 - alpha;
+  return NS_RGB((NS_GET_R(aColor) * alpha + NS_GET_R(under) * rest + 127) / 255,
+                (NS_GET_G(aColor) * alpha + NS_GET_G(under) * rest + 127) / 255,
+                (NS_GET_B(aColor) * alpha + NS_GET_B(under) * rest + 127) / 255);
+}
+
 static
 PRBool GetBorderColor(const nsStyleColor* aColor, const nsStyleBorder& aBorder, PRUint8 aSide, nscolor& aColorVal,
                       nsBorderColors** aCompositeColors = nsnull)
@@ -1836,6 +1861,8 @@ void nsCSSRendering::PaintBorder(nsPresContext* aPresContext,
 
     if (0 == (aSkipSides & (1<<side))) {
       if (GetBorderColor(ourColor, aBorderStyle, side, sideColor, &compositeColors)) {
+        if (!compositeColors)
+          sideColor = RZOpaqueColor(sideColor, aStyleContext);
         if (compositeColors)
           DrawCompositeSide(aRenderingContext, side, compositeColors, compositeOuterRect, 
                             compositeInnerRect, borderRadii, twipsPerPixel, aGap);
@@ -2187,6 +2214,10 @@ nscoord width, offset;
      }
   } else {
     canDraw = aOutlineStyle.GetOutlineColor(outlineColor);
+    if (canDraw && NS_GET_A(outlineColor) == 0)
+      canDraw = PR_FALSE;
+    else if (canDraw)
+      outlineColor = RZOpaqueColor(outlineColor, aStyleContext);
   }
 
   if (PR_TRUE == canDraw) {
@@ -2818,6 +2849,18 @@ nsCSSRendering::PaintBackgroundWithSC(nsPresContext* aPresContext,
 {
   NS_PRECONDITION(aForFrame,
                   "Frame is expected to be provided to PaintBackground");
+
+  if (!(aColor.mBackgroundFlags & NS_STYLE_BG_COLOR_TRANSPARENT) &&
+      NS_GET_A(aColor.mBackgroundColor) != 255) {
+    nsStyleBackground mixed(aColor);
+    mixed.mBackgroundColor =
+      RZOpaqueColor(aColor.mBackgroundColor,
+                    aForFrame->GetStyleContext()->GetParent());
+    PaintBackgroundWithSC(aPresContext, aRenderingContext, aForFrame,
+                          aDirtyRect, aBorderArea, mixed, aBorder, aPadding,
+                          aUsePrintSettings, aBGClipRect);
+    return;
+  }
 
   PRBool canDrawBackgroundImage = PR_TRUE;
   PRBool canDrawBackgroundColor = PR_TRUE;
@@ -3580,7 +3623,10 @@ nsCSSRendering::RenderSide(nsFloatPoint aPoints[],nsIRenderingContext& aRenderin
     }
   } else {
     aOutlineStyle->GetOutlineColor(sideColor);
+    if (NS_GET_A(sideColor) == 0)
+      return;
   }
+  sideColor = RZOpaqueColor(sideColor, aStyleContext);
   aRenderingContext.SetColor ( sideColor );
 
   thickness = 0;

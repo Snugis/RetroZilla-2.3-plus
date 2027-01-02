@@ -3291,6 +3291,11 @@ nsRuleNode::ComputeBackgroundData(nsStyleStruct* aStartStruct,
     //bg->mBackgroundColor = parentBG->mBackgroundColor; XXXwdh crap crap crap!
     bg->mBackgroundFlags |= NS_STYLE_BG_COLOR_TRANSPARENT;
   }
+  // rgba() with no opacity at all: nothing here could paint it as that
+  if (!(bg->mBackgroundFlags & NS_STYLE_BG_COLOR_TRANSPARENT) &&
+      NS_GET_A(bg->mBackgroundColor) == 0) {
+    bg->mBackgroundFlags |= NS_STYLE_BG_COLOR_TRANSPARENT;
+  }
 
   // background-image: url (stored as image), none, inherit
   if (eCSSUnit_Image == colorData.mBackImage.GetUnit()) {
@@ -3651,7 +3656,10 @@ nsRuleNode::ComputeBorderData(nsStyleStruct* aStartStruct,
         }
       }
       else if (SetColor(value, unused, mPresContext, aContext, borderColor, inherited)) {
-        border->SetBorderColor(side, borderColor);
+        if (NS_GET_A(borderColor) == 0)
+          border->SetBorderTransparent(side);
+        else
+          border->SetBorderColor(side, borderColor);
       }
       else if (eCSSUnit_Enumerated == value.GetUnit()) {
         switch (value.GetIntValue()) {

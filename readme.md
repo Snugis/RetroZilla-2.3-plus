@@ -141,12 +141,19 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   shorthands, the `grid-column-start` / `-end` and `grid-row-start` / `-end` longhands, named
   lines, `justify-self` and `align-content`. A grid has at most 1024 columns and 1024 rows.
   `element.style` has no properties for the grid features; use `setProperty`
+* `display: contents` is not supported. One common case works: a wrapper in a grid whose children
+  name areas of that grid is put over those areas (developer.mozilla.org lays out this way)
+* `:focus-within`
+* translucent `rgba()` / `hsla()` backgrounds, borders and outlines: they were painted solid, so
+  even a fully transparent background came out black. A fully transparent colour is now not
+  painted; a partly transparent one is mixed with the background colour underneath (white if
+  there is none). It still covers text and images behind it, and text colour is always opaque
 * `inset`, `word-wrap: break-word` / `overflow-wrap` (a word too wide for its line is cut; the
   minimum width of tables and floats stays that of the whole word) and `:focus-visible`
   (treated like `:focus`, so it also shows after a mouse click). `element.style` has no
   properties for these, `flex-shrink`, `flex-basis` or `align-self`; use `setProperty`
-* a block that uses `mask-image` (not supported) does not paint its background colour, so icon
-  masks no longer show up as solid squares
+* a rule that sets `mask-image`, `mask-size` or another `mask` property (not supported) does not
+  apply its background colour, so icon masks no longer show up as solid squares
 * a percentage `max-width` no longer shrinks images, or collapses blocks, while the containing
   block is still being sized to its content (tables, floats, flex items)
 * custom properties per element: `--name: value` and `var(--name)` / `var(--name, fallback)`
@@ -194,5 +201,5 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   flexbox 22, flex-wrap 13,
   flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8 + 32, calc 14 + 16, rem-test 12, selectors-api,
   dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146, webp 33,
-  css-small 49, fontface 9, grid 57): all passing
+  css-small 53, fontface 9, grid 60): all passing
 
