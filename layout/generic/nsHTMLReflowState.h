@@ -439,6 +439,9 @@ protected:
                            nscoord aContainingBlockWidth,
                            nscoord aContainingBlockHeight);
 
+  // RZ: eStyleUnit_Calc against the size of the containing block
+  nscoord RZResolveCalc(nscoord aBase, const nsStyleCoord& aCoord) const;
+
   void ComputeHorizontalValue(nscoord aContainingBlockWidth,
                                      nsStyleUnit aUnit,
                                      const nsStyleCoord& aCoord,

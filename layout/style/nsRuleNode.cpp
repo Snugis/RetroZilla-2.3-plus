@@ -311,12 +311,46 @@ nscoord CalcLength(const nsCSSValue& aValue,
 #define SETCOORD_IA     (SETCOORD_INTEGER | SETCOORD_AUTO)
 #define SETCOORD_LAE    (SETCOORD_LENGTH | SETCOORD_AUTO | SETCOORD_ENUMERATED)
 
+// Adds up the terms of a calc() that may mix percentages and lengths.
+static void RZSumCalc(const nsCSSValue& aValue, PRInt32 aSign,
+                      nsStyleContext* aStyleContext,
+                      nsPresContext* aPresContext, PRBool& aInherited,
+                      nscoord& aLength, float& aPercent)
+{
+  if (eCSSUnit_Calc == aValue.GetUnit()) {
+    nsCSSValue::Array* arr = aValue.GetArrayValue();
+    PRInt32 count = arr->Item(0).GetIntValue();
+    for (PRInt32 i = 0; i < count; ++i) {
+      RZSumCalc(arr->Item(1 + 2 * i), aSign * arr->Item(2 + 2 * i).GetIntValue(),
+                aStyleContext, aPresContext, aInherited, aLength, aPercent);
+    }
+  }
+  else if (eCSSUnit_Percent == aValue.GetUnit()) {
+    aPercent += aSign * aValue.GetPercentValue();
+  }
+  else {
+    aLength += aSign * CalcLength(aValue, nsnull, aStyleContext, aPresContext,
+                                  aInherited);
+  }
+}
+
 static PRBool SetCoord(const nsCSSValue& aValue, nsStyleCoord& aCoord, 
                        const nsStyleCoord& aParentCoord,
                        PRInt32 aMask, nsStyleContext* aStyleContext,
                        nsPresContext* aPresContext, PRBool& aInherited)
 {
   PRBool  result = PR_TRUE;
+  if (aValue.GetUnit() == eCSSUnit_Calc && (aMask & SETCOORD_LENGTH) != 0) {
+    nscoord length = 0;
+    float percent = 0.0f;
+    RZSumCalc(aValue, 1, aStyleContext, aPresContext, aInherited,
+              length, percent);
+    if (0.0f != percent)
+      RZSetCalc(aCoord, length, percent);
+    else
+      aCoord.SetCoordValue(length);
+    return PR_TRUE;
+  }
   if (aValue.GetUnit() == eCSSUnit_Null) {
     result = PR_FALSE;
   }

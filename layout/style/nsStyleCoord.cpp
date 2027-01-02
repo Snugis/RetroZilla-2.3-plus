@@ -291,3 +291,43 @@ void nsStyleSides::ToString(nsString& aBuffer) const
   AppendToString(aBuffer);
 }
 
+
+struct RZCalcPair {
+  nscoord length;
+  float percent;
+};
+
+// pages have a handful of different ones
+static RZCalcPair gRZCalcs[1024];
+static PRInt32 gRZCalcCount = 0;
+
+void RZSetCalc(nsStyleCoord& aCoord, nscoord aLength, float aPercent)
+{
+  PRInt32 i;
+  for (i = 0; i < gRZCalcCount; ++i) {
+    if (gRZCalcs[i].length == aLength && gRZCalcs[i].percent == aPercent)
+      break;
+  }
+  if (i == gRZCalcCount) {
+    if (gRZCalcCount == PRInt32(NS_ARRAY_LENGTH(gRZCalcs))) {
+      // full: keep the percentage
+      aCoord.SetPercentValue(aPercent);
+      return;
+    }
+    gRZCalcs[i].length = aLength;
+    gRZCalcs[i].percent = aPercent;
+    ++gRZCalcCount;
+  }
+  aCoord.mUnit = eStyleUnit_Calc;
+  aCoord.mValue.mInt = i;
+}
+
+void RZGetCalc(const nsStyleCoord& aCoord, nscoord& aLength, float& aPercent)
+{
+  aLength = 0;
+  aPercent = 0.0f;
+  if (eStyleUnit_Calc == aCoord.mUnit && aCoord.mValue.mInt < gRZCalcCount) {
+    aLength = gRZCalcs[aCoord.mValue.mInt].length;
+    aPercent = gRZCalcs[aCoord.mValue.mInt].percent;
+  }
+}

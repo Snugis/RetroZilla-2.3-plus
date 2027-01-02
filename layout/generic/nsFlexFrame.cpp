@@ -178,7 +178,7 @@ nsFlexFrame::InitItem(nsPresContext* aPresContext,
   nsStyleUnit heightUnit = position->mHeight.GetUnit();
   aItem.replaced = NS_FRAME_IS_REPLACED(state.mFrameType);
   aItem.hasWidth = widthUnit != eStyleUnit_Auto &&
-    !(widthUnit == eStyleUnit_Percent &&
+    !(RZIsPercentUnit(widthUnit) &&
       aContentWidth == NS_UNCONSTRAINEDSIZE) &&
     state.mComputedWidth != NS_UNCONSTRAINEDSIZE;
   aItem.hasHeight = heightUnit != eStyleUnit_Auto &&

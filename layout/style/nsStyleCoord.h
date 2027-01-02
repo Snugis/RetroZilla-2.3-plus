@@ -53,7 +53,9 @@ enum nsStyleUnit {
   eStyleUnit_Integer      = 30,     // (int) value is simple integer
   eStyleUnit_Proportional = 31,     // (int) value has proportional meaning
   eStyleUnit_Enumerated   = 32,     // (int) value has enumerated meaning
-  eStyleUnit_Chars        = 33      // (int) value is number of characters
+  eStyleUnit_Chars        = 33,     // (int) value is number of characters
+  eStyleUnit_Calc         = 40      // (int) calc() of a percentage and a
+                                    // length, see RZSetCalc
 };
 
 typedef union {
@@ -105,6 +107,18 @@ public:
   nsStyleUnion  mValue;
 };
 
+
+// calc() mixing percentages and lengths.  Only the sizes and offsets of the
+// position struct may hold it.  The pair lives in a table, so that a coord
+// stays a unit and one number and equal pairs compare equal.
+void RZSetCalc(nsStyleCoord& aCoord, nscoord aLength, float aPercent);
+void RZGetCalc(const nsStyleCoord& aCoord, nscoord& aLength, float& aPercent);
+
+// A value that depends on the size of the containing block.
+inline PRBool RZIsPercentUnit(nsStyleUnit aUnit)
+{
+  return eStyleUnit_Percent == aUnit || eStyleUnit_Calc == aUnit;
+}
 
 /**
  * Class that represents a set of top/right/bottom/left nsStyleCoords.

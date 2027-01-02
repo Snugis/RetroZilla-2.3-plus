@@ -145,9 +145,10 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   `*` and `/` by a plain number and parenthesized sub-expressions, e.g.
   `width: calc(100px + 20px)`, `padding: calc(4px + 2px) calc(3px * 2)`,
   `width: calc((10px + 5px) * 2)`. A sum of percentages folds into one percentage
-  (`calc(60% + 10%)` is `70%`). A mixture of lengths and percentages
-  (like `calc(100% - 20px)`) is dropped, because a computed length there depends on the
-  containing block
+  (`calc(60% + 10%)` is `70%`). Lengths and percentages can be mixed (`calc(100% - 20px)`) in
+  `width`, `height`, their `min-` / `max-` forms and `left` / `right` / `top` / `bottom` of blocks
+  and flex items; not yet in margins, paddings, tables or font sizes, where such a declaration is
+  still dropped
 
 ## Test results
 
@@ -158,6 +159,6 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * CSS3 Selectors Test (tools.css3.info/selectors-test): **41/41 selectors, 574/574 checks**
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
   flexbox 22, flex-wrap 13,
-  flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8 + 32, calc 14, rem-test 12, selectors-api,
+  flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8 + 32, calc 14 + 16, rem-test 12, selectors-api,
   dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146): all passing
 

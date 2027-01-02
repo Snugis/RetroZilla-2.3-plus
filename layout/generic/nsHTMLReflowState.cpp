@@ -388,7 +388,7 @@ nscoord
 nsHTMLReflowState::AdjustIntrinsicMinContentWidthForStyle(nscoord aWidth) const
 {
   nsStyleUnit widthUnit = mStylePosition->mWidth.GetUnit();
-  if (eStyleUnit_Percent == widthUnit) {
+  if (RZIsPercentUnit(widthUnit)) {
     aWidth = 0;
   } else if (eStyleUnit_Coord == widthUnit) {
     // Sometimes we can get an unconstrained size here because we're
@@ -400,7 +400,7 @@ nsHTMLReflowState::AdjustIntrinsicMinContentWidthForStyle(nscoord aWidth) const
   }
 
   nsStyleUnit maxWidthUnit = mStylePosition->mMaxWidth.GetUnit();
-  if (eStyleUnit_Percent == maxWidthUnit) {
+  if (RZIsPercentUnit(maxWidthUnit)) {
     aWidth = 0;
   } else if (eStyleUnit_Coord == maxWidthUnit) {
     NS_ASSERTION(NS_UNCONSTRAINEDSIZE != mComputedMaxWidth,
@@ -553,10 +553,10 @@ nsHTMLReflowState::ComputeRelativeOffsets(const nsHTMLReflowState* cbrs,
   // Check for percentage based values and an unconstrained containing
   // block width. Treat them like 'auto'
   if (NS_UNCONSTRAINEDSIZE == aContainingBlockWidth) {
-    if (eStyleUnit_Percent == mStylePosition->mOffset.GetLeftUnit()) {
+    if (RZIsPercentUnit(mStylePosition->mOffset.GetLeftUnit())) {
       leftIsAuto = PR_TRUE;
     }
-    if (eStyleUnit_Percent == mStylePosition->mOffset.GetRightUnit()) {
+    if (RZIsPercentUnit(mStylePosition->mOffset.GetRightUnit())) {
       rightIsAuto = PR_TRUE;
     }
   }
@@ -610,10 +610,10 @@ nsHTMLReflowState::ComputeRelativeOffsets(const nsHTMLReflowState* cbrs,
   // Check for percentage based values and a containing block height that
   // depends on the content height. Treat them like 'auto'
   if (NS_AUTOHEIGHT == aContainingBlockHeight) {
-    if (eStyleUnit_Percent == mStylePosition->mOffset.GetTopUnit()) {
+    if (RZIsPercentUnit(mStylePosition->mOffset.GetTopUnit())) {
       topIsAuto = PR_TRUE;
     }
-    if (eStyleUnit_Percent == mStylePosition->mOffset.GetBottomUnit()) {
+    if (RZIsPercentUnit(mStylePosition->mOffset.GetBottomUnit())) {
       bottomIsAuto = PR_TRUE;
     }
   }
@@ -1634,7 +1634,7 @@ nsHTMLReflowState::ComputeContainingBlockRectangle(nsPresContext*          aPres
     // parent with a non-auto height if the element has a percent height
     if (NS_AUTOHEIGHT == aContainingBlockHeight) {
       if (eCompatibility_NavQuirks == aPresContext->CompatibilityMode() &&
-          mStylePosition->mHeight.GetUnit() == eStyleUnit_Percent) {
+          RZIsPercentUnit(mStylePosition->mHeight.GetUnit())) {
         aContainingBlockHeight = CalcQuirkContainingBlockHeight(*aContainingBlockRS);
       }
     }
@@ -1771,14 +1771,14 @@ nsHTMLReflowState::InitConstraints(nsPresContext* aPresContext,
 
     // Check for a percentage based width and an unconstrained containing
     // block width
-    if (eStyleUnit_Percent == widthUnit) {
+    if (RZIsPercentUnit(widthUnit)) {
       if (NS_UNCONSTRAINEDSIZE == aContainingBlockWidth) {
         widthUnit = eStyleUnit_Auto;
       }
     }
     // Check for a percentage based height and a containing block height
     // that depends on the content height
-    if (eStyleUnit_Percent == heightUnit) {
+    if (RZIsPercentUnit(heightUnit)) {
       if (NS_AUTOHEIGHT == aContainingBlockHeight) {
         // this if clause enables %-height on replaced inline frames,
         // such as images.  See bug 54119.  The else clause "heightUnit = eStyleUnit_Auto;"
@@ -1859,7 +1859,7 @@ nsHTMLReflowState::InitConstraints(nsPresContext* aPresContext,
       // Floating non-replaced element. First calculate the computed width
       if (eStyleUnit_Auto == widthUnit) {
         if ((NS_UNCONSTRAINEDSIZE == aContainingBlockWidth) &&
-            (eStyleUnit_Percent == mStylePosition->mWidth.GetUnit())) {
+            (RZIsPercentUnit(mStylePosition->mWidth.GetUnit()))) {
           // The element has a percentage width, but since the containing
           // block width is unconstrained we set 'widthUnit' to 'auto'
           // above. However, we want the element to be unconstrained, too
@@ -2280,6 +2280,27 @@ nsHTMLReflowState::CalcLineHeight(nsPresContext* aPresContext,
   return lineHeight;
 }
 
+nscoord
+nsHTMLReflowState::RZResolveCalc(nscoord aBase,
+                                 const nsStyleCoord& aCoord) const
+{
+  nscoord length;
+  float percent;
+  RZGetCalc(aCoord, length, percent);
+  nscoord result = NSToCoordFloor(aBase * percent) + length;
+  // offsets may be negative, sizes may not
+  if (result < 0 &&
+      (&aCoord == &mStylePosition->mWidth ||
+       &aCoord == &mStylePosition->mHeight ||
+       &aCoord == &mStylePosition->mMinWidth ||
+       &aCoord == &mStylePosition->mMaxWidth ||
+       &aCoord == &mStylePosition->mMinHeight ||
+       &aCoord == &mStylePosition->mMaxHeight)) {
+    result = 0;
+  }
+  return result;
+}
+
 void
 nsHTMLReflowState::ComputeHorizontalValue(nscoord aContainingBlockWidth,
                                           nsStyleUnit aUnit,
@@ -2295,6 +2316,9 @@ nsHTMLReflowState::ComputeHorizontalValue(nscoord aContainingBlockWidth,
       aResult = NSToCoordFloor(aContainingBlockWidth * pct);
     }
   
+  } else if (eStyleUnit_Calc == aUnit) {
+    if (NS_UNCONSTRAINEDSIZE != aContainingBlockWidth)
+      aResult = RZResolveCalc(aContainingBlockWidth, aCoord);
   } else if (eStyleUnit_Coord == aUnit) {
     aResult = aCoord.GetCoordValue();
   }
@@ -2334,6 +2358,9 @@ nsHTMLReflowState::ComputeVerticalValue(nscoord aContainingBlockHeight,
       aResult = 0;
     }
 
+  } else if (eStyleUnit_Calc == aUnit) {
+    if (NS_AUTOHEIGHT != aContainingBlockHeight)
+      aResult = RZResolveCalc(aContainingBlockHeight, aCoord);
   } else if (eStyleUnit_Coord == aUnit) {
     aResult = aCoord.GetCoordValue();
   }
@@ -2483,7 +2510,7 @@ nsHTMLReflowState::ComputeMinMaxValues(nscoord aContainingBlockWidth,
   if (eStyleUnit_Null == maxWidthUnit) {
     // Specified value of 'none'
     mComputedMaxWidth = NS_UNCONSTRAINEDSIZE;  // no limit
-  } else if (eStyleUnit_Percent == maxWidthUnit &&
+  } else if (RZIsPercentUnit(maxWidthUnit) &&
              NS_UNCONSTRAINEDSIZE == aContainingBlockWidth) {
     // The containing block is still being sized to its content (tables,
     // floats, flex items), so there is nothing to take a percentage of.
@@ -2505,7 +2532,7 @@ nsHTMLReflowState::ComputeMinMaxValues(nscoord aContainingBlockWidth,
   // Check for percentage based values and a containing block height that
   // depends on the content height. Treat them like 'auto'
   if ((NS_AUTOHEIGHT == aContainingBlockHeight) &&
-      (eStyleUnit_Percent == minHeightUnit)) {
+      (RZIsPercentUnit(minHeightUnit))) {
     mComputedMinHeight = 0;
   } else {
     ComputeVerticalValue(aContainingBlockHeight, minHeightUnit,
@@ -2519,7 +2546,7 @@ nsHTMLReflowState::ComputeMinMaxValues(nscoord aContainingBlockWidth,
     // Check for percentage based values and a containing block height that
     // depends on the content height. Treat them like 'auto'
     if ((NS_AUTOHEIGHT == aContainingBlockHeight) && 
-        (eStyleUnit_Percent == maxHeightUnit)) {
+        (RZIsPercentUnit(maxHeightUnit))) {
       mComputedMaxHeight = NS_UNCONSTRAINEDSIZE;
     } else {
       ComputeVerticalValue(aContainingBlockHeight, maxHeightUnit,

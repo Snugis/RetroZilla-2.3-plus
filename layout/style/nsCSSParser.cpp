@@ -922,6 +922,7 @@ protected:
                           PRBool aMustCallValueAppended, PRBool* aChanged);
   PRPackedBool mSawColumn;     // in the declaration block being parsed
   PRPackedBool mHasVarRefs;    // the text being parsed contains "var("
+  PRPackedBool mCalcPercentOk; // the property can hold calc(% and length)
   // CSS3 calc(): the "calc(" token has already been consumed.
   PRBool ParseCalc(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseCalcValue(nsresult& aErrorCode, RZCalcValue& aResult);
@@ -1168,6 +1169,7 @@ CSSParserImpl::CSSParserImpl()
 #endif
 {
   mHasVarRefs = PR_FALSE;
+  mCalcPercentOk = PR_FALSE;
   mSawMaskImage = PR_FALSE;
   mSawColumn = PR_FALSE;
 }
@@ -5348,6 +5350,15 @@ PRBool CSSParserImpl::ParseDirectionalBoxProperty(nsresult& aErrorCode,
 PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
                                     nsCSSProperty aPropID)
 {
+  // only sizes and offsets are resolved against the containing block
+  mCalcPercentOk =
+    aPropID == eCSSProperty_width || aPropID == eCSSProperty_min_width ||
+    aPropID == eCSSProperty_max_width || aPropID == eCSSProperty_height ||
+    aPropID == eCSSProperty_min_height ||
+    aPropID == eCSSProperty_max_height || aPropID == eCSSProperty_left ||
+    aPropID == eCSSProperty_right || aPropID == eCSSProperty_top ||
+    aPropID == eCSSProperty_bottom;
+
   switch (aPropID) {  // handle shorthand or multiple properties
   case eCSSProperty_background:
     return ParseBackground(aErrorCode);
@@ -7325,12 +7336,15 @@ PRBool CSSParserImpl::ParseCalc(nsresult& aErrorCode, nsCSSValue& aValue)
 
   PRBool allPercent = PR_TRUE;
   PRBool allLength = PR_TRUE;
+  PRBool anyNumber = PR_FALSE;
   PRInt32 i;
   for (i = 0; i < count; ++i) {
     if (2 != terms[i].kind)
       allPercent = PR_FALSE;
     if (1 != terms[i].kind)
       allLength = PR_FALSE;
+    if (0 == terms[i].kind)
+      anyNumber = PR_TRUE;
   }
 
   if (allPercent) {
@@ -7342,9 +7356,9 @@ PRBool CSSParserImpl::ParseCalc(nsresult& aErrorCode, nsCSSValue& aValue)
     aValue.SetPercentValue(sum);
     return PR_TRUE;
   }
-  if (!allLength) {
-    // A mix of lengths and percentages (or a bare number) cannot be
-    // expressed as an nsStyleCoord without layout-time support.
+  if (!allLength && (anyNumber || !mCalcPercentOk)) {
+    // A bare number, or a mix of lengths and percentages where layout cannot
+    // resolve it.
     return PR_FALSE;
   }
 
