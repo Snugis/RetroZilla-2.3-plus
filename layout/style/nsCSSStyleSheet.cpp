@@ -694,6 +694,9 @@ struct RuleCascadeData {
   }
   RuleHash          mRuleHash;
   nsVoidArray       mStateSelectors;
+  // "X:hover + Y": X here, and at the same index Y in mSiblingTargets.
+  nsVoidArray              mSiblingSelectors;
+  nsVoidArray              mSiblingTargets;
   nsVoidArray       mClassSelectors;
   nsVoidArray       mIDSelectors;
   PLDHashTable      mAttributeSelectors; // nsIAtom* -> nsVoidArray*
@@ -3276,7 +3279,9 @@ static PRBool MatchNth(nsIContent* aParent, nsIContent* aContent,
 // state-dependent when it really is (e.g., determining that a
 // :hover:active rule no longer matches when both states are unset).
 static PRBool SelectorArgsMatch(RuleProcessorData& aData,
-                                nsPseudoSelectorArg* aArg);
+                                nsPseudoSelectorArg* aArg,
+                                PRInt32 aStateMask, nsIAtom* aAttribute);
+PRBool IsStateSelector(nsCSSSelector& aSelector);
 
 static PRBool SelectorMatches(RuleProcessorData &data,
                               nsCSSSelector* aSelector,
@@ -3734,11 +3739,9 @@ static PRBool SelectorMatches(RuleProcessorData &data,
     result = SelectorMatches(data, aSelector->mNegations, aStateMask,
                              aAttribute, aNegationIndex+1);
   }
-  // :is(), :where(), :not(list).  While looking for state or attribute
-  // dependencies they are assumed to match: the selectors inside them are
-  // tracked on their own (see AddSelectorDependencies).
-  if (result && aSelector->mArgs && !aStateMask && !aAttribute) {
-    result = SelectorArgsMatch(data, aSelector->mArgs);
+  // :is(), :where(), :not(list)
+  if (result && aSelector->mArgs) {
+    result = SelectorArgsMatch(data, aSelector->mArgs, aStateMask, aAttribute);
   }
   return result;
 }
@@ -3840,15 +3843,52 @@ static PRBool SelectorMatchesTree(RuleProcessorData& aPrevData,
   return PR_TRUE; // all the selectors matched.
 }
 
+// Does anything inside |aArg| test a state (if aStateMask) or the attribute
+// that is changing (if aAttribute)?
+static PRBool SelectorArgDependsOn(nsPseudoSelectorArg* aArg,
+                                   PRInt32 aStateMask, nsIAtom* aAttribute)
+{
+  for (nsCSSSelectorList* list = aArg->mSelectors; list; list = list->mNext) {
+    for (nsCSSSelector* part = list->mSelectors; part; part = part->mNext) {
+      for (nsCSSSelector* s = part; s; s = s->mNegations) {
+        if (aStateMask && IsStateSelector(*s))
+          return PR_TRUE;
+        if (aAttribute) {
+          // class and ID tests do not name their attribute
+          if (s->mClassList || s->mIDList)
+            return PR_TRUE;
+          for (nsAttrSelector* attr = s->mAttrList; attr; attr = attr->mNext) {
+            if (attr->mAttr == aAttribute)
+              return PR_TRUE;
+          }
+        }
+        for (nsPseudoSelectorArg* arg = s->mArgs; arg; arg = arg->mNext) {
+          if (SelectorArgDependsOn(arg, aStateMask, aAttribute))
+            return PR_TRUE;
+        }
+      }
+    }
+  }
+  return PR_FALSE;
+}
+
+// With aStateMask or aAttribute set, the question is whether the selector can
+// be affected by that change, as in SelectorMatches.
 static PRBool SelectorArgsMatch(RuleProcessorData& aData,
-                                nsPseudoSelectorArg* aArg)
+                                nsPseudoSelectorArg* aArg,
+                                PRInt32 aStateMask, nsIAtom* aAttribute)
 {
   for (; aArg; aArg = aArg->mNext) {
+    // Ignoring the changing state inside a negation would turn "cannot tell"
+    // into "does not match".
+    if (aArg->mNegated && (aStateMask || aAttribute) &&
+        SelectorArgDependsOn(aArg, aStateMask, aAttribute))
+      continue;
     PRBool matched = PR_FALSE;
     for (nsCSSSelectorList* list = aArg->mSelectors;
          list && !matched; list = list->mNext) {
       nsCSSSelector* subject = list->mSelectors;
-      matched = SelectorMatches(aData, subject, 0, nsnull, 0) &&
+      matched = SelectorMatches(aData, subject, aStateMask, aAttribute, 0) &&
                 (!subject->mNext || SelectorMatchesTree(aData, subject->mNext));
     }
     if (matched == aArg->mNegated)
@@ -4030,6 +4070,45 @@ PR_STATIC_CALLBACK(PRBool) StateEnumFunc(void* aSelector, void* aData)
   return PR_TRUE;
 }
 
+// Could any element after |aContent| be the Y of "X + Y" or "X ~ Y"?  Only
+// tag, ID and classes of Y are looked at, so the answer errs towards yes.
+static PRBool HasPossibleSibling(nsIContent* aContent, nsCSSSelector* aTarget,
+                                 PRBool aCaseSensitive)
+{
+  nsIContent* parent = aContent->GetParent();
+  if (!parent || (!aTarget->mTag && !aTarget->mIDList && !aTarget->mClassList))
+    return PR_TRUE;
+
+  PRUint32 count = parent->GetChildCount();
+  for (PRInt32 i = parent->IndexOf(aContent) + 1; i < PRInt32(count); ++i) {
+    nsIContent* sibling = parent->GetChildAt(i);
+    if (!sibling->IsContentOfType(nsIContent::eELEMENT) ||
+        (aTarget->mTag && aTarget->mTag != sibling->Tag()))
+      continue;
+    // In quirks mode classes and IDs ignore case: do not guess.
+    if (!aCaseSensitive)
+      return PR_TRUE;
+    if (aTarget->mIDList || aTarget->mClassList) {
+      nsIStyledContent* styled = nsnull;
+      if (!sibling->IsContentOfType(nsIContent::eHTML))
+        return PR_TRUE;
+      CallQueryInterface(sibling, &styled);
+      if (!styled)
+        return PR_TRUE;
+      PRBool possible =
+        !aTarget->mIDList || styled->GetID() == aTarget->mIDList->mAtom;
+      for (nsAtomList* name = aTarget->mClassList;
+           possible && name; name = name->mNext)
+        possible = styled->HasClass(name->mAtom, PR_TRUE);
+      NS_RELEASE(styled);
+      if (!possible)
+        continue;
+    }
+    return PR_TRUE;
+  }
+  return PR_FALSE;
+}
+
 NS_IMETHODIMP
 nsCSSRuleProcessor::HasStateDependentStyle(StateRuleProcessorData* aData,
                                            nsReStyleHint* aResult)
@@ -4048,8 +4127,20 @@ nsCSSRuleProcessor::HasStateDependentStyle(StateRuleProcessorData* aData,
   // |IsStateSelector| below determines which selectors are in
   // |cascade->mStateSelectors|.
   StateEnumData data(aData);
-  if (cascade)
+  if (cascade) {
     cascade->mStateSelectors.EnumerateForwards(StateEnumFunc, &data);
+
+    PRBool caseSensitive =
+      aData->mCompatMode != eCompatibility_NavQuirks;
+    PRInt32 count = cascade->mSiblingSelectors.Count();
+    for (PRInt32 i = 0;
+         i < count && !(data.change & eReStyle_LaterSiblings); ++i) {
+      nsCSSSelector* target = NS_STATIC_CAST(nsCSSSelector*,
+                                cascade->mSiblingTargets.FastElementAt(i));
+      if (HasPossibleSibling(aData->mContent, target, caseSensitive))
+        StateEnumFunc(cascade->mSiblingSelectors.FastElementAt(i), &data);
+    }
+  }
   *aResult = data.change;
   return NS_OK;
 }
@@ -4179,7 +4270,8 @@ PRBool IsStateSelector(nsCSSSelector& aSelector)
 // |aTest| may change whether |aSelector| matches.
 static PRBool AddSelectorDependencies(RuleCascadeData* cascade,
                                       nsCSSSelector* aSelector,
-                                      nsCSSSelector* aTest)
+                                      nsCSSSelector* aTest,
+                                      nsCSSSelector* aRight)
 {
   nsVoidArray* stateArray = &cascade->mStateSelectors;
   nsVoidArray* classArray = &cascade->mClassSelectors;
@@ -4196,8 +4288,15 @@ static PRBool AddSelectorDependencies(RuleCascadeData* cascade,
   for (nsCSSSelector* negation = aTest; negation;
        negation = negation->mNegations) {
     // Build mStateSelectors.
-    if (IsStateSelector(*negation))
-      stateArray->AppendElement(aSelector);
+    if (IsStateSelector(*negation)) {
+      if (aRight && (aSelector->mOperator == PRUnichar('+') ||
+                     aSelector->mOperator == PRUnichar('~'))) {
+        cascade->mSiblingSelectors.AppendElement(aSelector);
+        cascade->mSiblingTargets.AppendElement(aRight);
+      } else {
+        stateArray->AppendElement(aSelector);
+      }
+    }
 
     // Build mIDSelectors
     if (negation->mIDList) {
@@ -4219,16 +4318,20 @@ static PRBool AddSelectorDependencies(RuleCascadeData* cascade,
     }
   }
 
-  // Selectors inside :is(), :where() and :not(): each compound is tracked by
-  // itself (it may test an ancestor or sibling), and for the subject of the
-  // rule selector as well.
+  // Selectors inside :is(), :where() and :not().  Their subject is the element
+  // the whole compound is about, so the rule's own selector stands for it: a
+  // bare ":hover" from inside would match every element.  Compounds for an
+  // ancestor or sibling are also tracked by themselves.
   for (nsPseudoSelectorArg* arg = aTest->mArgs; arg; arg = arg->mNext) {
     for (nsCSSSelectorList* list = arg->mSelectors; list; list = list->mNext) {
+      nsCSSSelector* right = nsnull;
       for (nsCSSSelector* inner = list->mSelectors; inner;
            inner = inner->mNext) {
-        if (!AddSelectorDependencies(cascade, inner, inner) ||
-            !AddSelectorDependencies(cascade, aSelector, inner))
+        if ((inner != list->mSelectors &&
+             !AddSelectorDependencies(cascade, inner, inner, right)) ||
+            !AddSelectorDependencies(cascade, aSelector, inner, aRight))
           return PR_FALSE;
+        right = inner;
       }
     }
   }
@@ -4244,10 +4347,12 @@ AddRule(void* aRuleInfo, void* aCascade)
   // Build the rule hash.
   cascade->mRuleHash.PrependRule(ruleInfo);
 
+  nsCSSSelector* right = nsnull;
   for (nsCSSSelector* selector = ruleInfo->mSelector;
            selector; selector = selector->mNext) {
-    if (!AddSelectorDependencies(cascade, selector, selector))
+    if (!AddSelectorDependencies(cascade, selector, selector, right))
       return PR_FALSE;
+    right = selector;
   }
 
   return PR_TRUE;
