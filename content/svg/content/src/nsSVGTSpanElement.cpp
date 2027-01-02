@@ -36,6 +36,7 @@
  *
  * ***** END LICENSE BLOCK ***** */
 
+#include "nsIDOM3Node.h"
 #include "nsSVGStylableElement.h"
 #include "nsSVGAtoms.h"
 #include "nsIDOMSVGTSpanElement.h"
@@ -260,8 +261,18 @@ NS_IMETHODIMP nsSVGTSpanElement::GetLengthAdjust(nsIDOMSVGAnimatedEnumeration * 
 /* long getNumberOfChars (); */
 NS_IMETHODIMP nsSVGTSpanElement::GetNumberOfChars(PRInt32 *_retval)
 {
-  NS_NOTYETIMPLEMENTED("nsSVGTSpanElement::GetNumberOfChars");
-  return NS_ERROR_NOT_IMPLEMENTED;
+  // the text as it is rendered: white space collapsed (xml:space="preserve"
+  // is not looked at)
+  *_retval = 0;
+  nsCOMPtr<nsIDOM3Node> node =
+    do_QueryInterface(NS_STATIC_CAST(nsIContent*, this));
+  NS_ENSURE_TRUE(node, NS_ERROR_UNEXPECTED);
+  nsAutoString text;
+  nsresult rv = node->GetTextContent(text);
+  NS_ENSURE_SUCCESS(rv, rv);
+  text.CompressWhitespace();
+  *_retval = text.Length();
+  return NS_OK;
 }
 
 /* float getComputedTextLength (); */

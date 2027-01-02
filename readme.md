@@ -190,16 +190,21 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   from the same data. It depends on the layout of GitHub's pages and may stop working when that
   changes
 
+* `document.createNodeIterator()` (sanitizers such as DOMPurify need it); it and
+  `createTreeWalker()` need only the root argument, and a value thrown by their filter reaches the
+  caller unchanged. `getSVGDocument()` on `iframe` and `object`, and `getNumberOfChars()` on SVG
+  `text` / `tspan` (counts the text with white space collapsed)
+
 ## Test results
 
-* **Acid3 (http://acid3.acidtests.org/): 81 / 100** (64 / 100 before the ES3/ES5 conformance
-  work, 70 / 100 before the DOM/CSS conformance work, 80 / 100 before media queries). The
-  remaining failures are DOM Range, DOM Traversal (`createNodeIterator`), event capture, SVG,
+* **Acid3 (http://acid3.acidtests.org/): 87 / 100** (64 / 100 before the ES3/ES5 conformance
+  work, 70 / 100 before the DOM/CSS conformance work, 80 / 100 before media queries,
+  81 / 100 before NodeIterator). The remaining failures are DOM Range, event capture, SVG,
   XML well-formedness and HTML5 tree construction.
 * CSS3 Selectors Test (tools.css3.info/selectors-test): **41/41 selectors, 574/574 checks**
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
   flexbox 22, flex-wrap 13,
   flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8 + 32, calc 14 + 16, rem-test 12, selectors-api,
   dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146, webp 33,
-  css-small 53, fontface 9, grid 60): all passing
+  css-small 53, fontface 9, grid 60, traversal 12): all passing
 
