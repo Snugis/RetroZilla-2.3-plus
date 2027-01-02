@@ -776,6 +776,11 @@ protected:
   PRBool ParseOrder(nsresult& aErrorCode);
   // "flex-wrap" (aFlow false) or "flex-flow"
   PRBool ParseFlexWrap(nsresult& aErrorCode, PRBool aFlow);
+  PRBool ParseLogicalPair(nsresult& aErrorCode, PRBool aPadding,
+                          PRBool aBlock);
+  void TransferPairSecond(nsCSSDeclaration* aDeclaration,
+                          nsCSSProperty aPropID, PRBool aIsImportant,
+                          PRBool aMustCallValueAppended, PRBool* aChanged);
   PRPackedBool mSawColumn;     // in the declaration block being parsed
   // CSS3 calc(): the "calc(" token has already been consumed.
   PRBool ParseCalc(nsresult& aErrorCode, nsCSSValue& aValue);
@@ -4095,6 +4100,32 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
       flexHook = 4;
     }
   }
+  // margin-inline: a b and friends set two properties.  The first is propID,
+  // the second travels in secondID.
+  nsCSSProperty secondID = eCSSProperty_UNKNOWN;
+  PRBool pairPadding = PR_FALSE, pairBlock = PR_FALSE;
+  if (eCSSProperty_UNKNOWN == propID) {
+    static const char* const kPairs[4] =
+      { "margin-inline", "margin-block", "padding-inline", "padding-block" };
+    for (PRInt32 i = 0; i < 4; ++i) {
+      if (propertyName.EqualsIgnoreCase(kPairs[i])) {
+        pairPadding = i >= 2;
+        pairBlock = i & 1;
+        if (pairBlock) {
+          propID = pairPadding ? eCSSProperty_padding_top
+                               : eCSSProperty_margin_top;
+          secondID = pairPadding ? eCSSProperty_padding_bottom
+                                 : eCSSProperty_margin_bottom;
+        } else {
+          propID = pairPadding ? eCSSProperty_padding_left
+                               : eCSSProperty_margin_left;
+          secondID = pairPadding ? eCSSProperty_padding_right
+                                 : eCSSProperty_margin_right;
+        }
+        break;
+      }
+    }
+  }
   if (eCSSProperty_UNKNOWN == propID) { // unknown property
     const PRUnichar *params[] = {
       propertyName.get()
@@ -4105,7 +4136,10 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     return PR_FALSE;
   }
   PRBool parsed;
-  if (1 == flexHook) {
+  if (eCSSProperty_UNKNOWN != secondID) {
+    parsed = ParseLogicalPair(aErrorCode, pairPadding, pairBlock);
+  }
+  else if (1 == flexHook) {
     parsed = ParseFlex(aErrorCode);
   }
   else if (2 == flexHook) {
@@ -4125,6 +4159,8 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     REPORT_UNEXPECTED_P(PEPropertyParsingError, params);
     REPORT_UNEXPECTED(PEDeclDropped);
     OUTPUT_ERROR();
+    if (eCSSProperty_UNKNOWN != secondID)
+      ClearTempData(secondID);
     ClearTempData(propID);
     return PR_FALSE;
   }
@@ -4136,9 +4172,13 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     if (aCheckForBraces) {
       // Premature eof is not ok when proper termination is mandated
       REPORT_UNEXPECTED_EOF(PEEndOfDeclEOF);
+      if (eCSSProperty_UNKNOWN != secondID)
+        ClearTempData(secondID);
       ClearTempData(propID);
       return PR_FALSE;
     }
+    TransferPairSecond(aDeclaration, secondID, isImportant,
+                       aMustCallValueAppended, aChanged);
     TransferTempData(aDeclaration, propID, isImportant,
                      aMustCallValueAppended, aChanged);
     return PR_TRUE;
@@ -4150,6 +4190,8 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
         if (!GetToken(aErrorCode, PR_TRUE)) {
           // Premature eof is not ok
           REPORT_UNEXPECTED_EOF(PEImportantEOF);
+          if (eCSSProperty_UNKNOWN != secondID)
+            ClearTempData(secondID);
           ClearTempData(propID);
           return PR_FALSE;
         }
@@ -4158,6 +4200,8 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
           REPORT_UNEXPECTED_TOKEN(PEExpectedImportant);
           OUTPUT_ERROR();
           UngetToken();
+          if (eCSSProperty_UNKNOWN != secondID)
+            ClearTempData(secondID);
           ClearTempData(propID);
           return PR_FALSE;
         }
@@ -4182,15 +4226,21 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     if (aCheckForBraces) {
       // Premature eof is not ok
       REPORT_UNEXPECTED_EOF(PEDeclEndEOF);
+      if (eCSSProperty_UNKNOWN != secondID)
+        ClearTempData(secondID);
       ClearTempData(propID);
       return PR_FALSE;
     }
+    TransferPairSecond(aDeclaration, secondID, isImportant,
+                       aMustCallValueAppended, aChanged);
     TransferTempData(aDeclaration, propID, isImportant,
                      aMustCallValueAppended, aChanged);
     return PR_TRUE;
   } 
   if (eCSSToken_Symbol == tk->mType) {
     if (';' == tk->mSymbol) {
+      TransferPairSecond(aDeclaration, secondID, isImportant,
+                         aMustCallValueAppended, aChanged);
       TransferTempData(aDeclaration, propID, isImportant,
                        aMustCallValueAppended, aChanged);
       return PR_TRUE;
@@ -4201,11 +4251,15 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
       REPORT_UNEXPECTED_TOKEN(PEBadDeclEnd);
       REPORT_UNEXPECTED(PEDeclDropped);
       OUTPUT_ERROR();
+      if (eCSSProperty_UNKNOWN != secondID)
+        ClearTempData(secondID);
       ClearTempData(propID);
       return PR_FALSE;
     }
     if ('}' == tk->mSymbol) {
       UngetToken();
+      TransferPairSecond(aDeclaration, secondID, isImportant,
+                         aMustCallValueAppended, aChanged);
       TransferTempData(aDeclaration, propID, isImportant,
                        aMustCallValueAppended, aChanged);
       return PR_TRUE;
@@ -4217,6 +4271,8 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     REPORT_UNEXPECTED_TOKEN(PEBadDeclEnd);
   REPORT_UNEXPECTED(PEDeclDropped);
   OUTPUT_ERROR();
+  if (eCSSProperty_UNKNOWN != secondID)
+    ClearTempData(secondID);
   ClearTempData(propID);
   return PR_FALSE;
 }
@@ -6758,6 +6814,66 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
 
 // Only wrapping rows are kept: the declaration is dropped for "nowrap" (the
 // default) and for columns, which leaves the box orientation alone.
+PRBool CSSParserImpl::ParseLogicalPair(nsresult& aErrorCode, PRBool aPadding,
+                                       PRBool aBlock)
+{
+  nsCSSProperty first, second;
+  if (aBlock) {
+    first = aPadding ? eCSSProperty_padding_top : eCSSProperty_margin_top;
+    second = aPadding ? eCSSProperty_padding_bottom
+                      : eCSSProperty_margin_bottom;
+  } else {
+    first = aPadding ? eCSSProperty_padding_left_value
+                     : eCSSProperty_margin_left_value;
+    second = aPadding ? eCSSProperty_padding_right_value
+                      : eCSSProperty_margin_right_value;
+  }
+  nsCSSValue start, end;
+  if (!ParseSingleValueProperty(aErrorCode, start, first))
+    return PR_FALSE;
+  if (!ParseSingleValueProperty(aErrorCode, end, second))
+    end = start;
+  if (!ExpectEndProperty(aErrorCode, PR_TRUE))
+    return PR_FALSE;
+
+  AppendValue(first, start);
+  AppendValue(second, end);
+  if (!aBlock) {
+    nsCSSValue physical(NS_BOXPROP_SOURCE_PHYSICAL, eCSSUnit_Enumerated);
+    AppendValue(aPadding ? eCSSProperty_padding_left_ltr_source
+                         : eCSSProperty_margin_left_ltr_source, physical);
+    AppendValue(aPadding ? eCSSProperty_padding_left_rtl_source
+                         : eCSSProperty_margin_left_rtl_source, physical);
+    AppendValue(aPadding ? eCSSProperty_padding_right_ltr_source
+                         : eCSSProperty_margin_right_ltr_source, physical);
+    AppendValue(aPadding ? eCSSProperty_padding_right_rtl_source
+                         : eCSSProperty_margin_right_rtl_source, physical);
+  }
+  aErrorCode = NS_OK;
+  return PR_TRUE;
+}
+
+// TransferTempData() expects to move everything that was parsed, so the
+// second half of a pair is moved first, property by property.
+void CSSParserImpl::TransferPairSecond(nsCSSDeclaration* aDeclaration,
+                                       nsCSSProperty aPropID,
+                                       PRBool aIsImportant,
+                                       PRBool aMustCallValueAppended,
+                                       PRBool* aChanged)
+{
+  if (eCSSProperty_UNKNOWN == aPropID)
+    return;
+  if (nsCSSProps::IsShorthand(aPropID)) {
+    CSSPROPS_FOR_SHORTHAND_SUBPROPERTIES(p, aPropID) {
+      DoTransferTempData(aDeclaration, *p, aIsImportant,
+                         aMustCallValueAppended, aChanged);
+    }
+  } else {
+    DoTransferTempData(aDeclaration, aPropID, aIsImportant,
+                       aMustCallValueAppended, aChanged);
+  }
+}
+
 PRBool CSSParserImpl::ParseFlexWrap(nsresult& aErrorCode, PRBool aFlow)
 {
   PRBool wrap = PR_FALSE;

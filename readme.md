@@ -61,11 +61,22 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   without a frame (`display: none`) gives an all-zero rectangle. `getClientRects()` reports the
   same single rectangle (an inline element does not get one rect per line box)
 
+* `Symbol` (an object with a unique string value: `typeof` gives `object`), `Map`, `Set`,
+  `WeakMap`, `WeakSet`, with iterators that `Array.from` accepts (`for...of` and spread are still
+  syntax errors)
+* `new Event()` / `new CustomEvent()` (`instanceof CustomEvent` is false), `URL`,
+  `URLSearchParams`, `matchMedia()` (width, height, orientation, resolution and the common
+  user-preference queries)
+* `toggleAttribute`, `getAttributeNames`, `replaceChildren`, `getRootNode`, `isConnected`
+
 **CSS**
 
 * unprefixed `border-radius` (+ camelCase style accessors), `box-sizing`, `user-select`,
   `appearance`, `background-clip` / `background-origin`, `column-*`
 * CSS3 structural pseudo-classes (`:nth-child()`, `:nth-last-child()`, `:nth-of-type()`, …)
+* logical properties for left-to-right text (`margin-inline-*`, `padding-block-*`,
+  `inline-size`, `max-block-size`, `border-inline-start`, `inset-*` and the two-value
+  `margin-inline` / `padding-inline` / `margin-block` / `padding-block`)
 * the `rem` unit
 * correct restyle of siblings (and their descendants) when DOM nodes are inserted/removed, and of
   the parent when text data changes

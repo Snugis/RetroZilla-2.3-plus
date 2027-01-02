@@ -1550,6 +1550,27 @@ obj_unwatch(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
  * 'instanceof' operators.
  */
 
+/*
+ * JS_ValueToId() keeps a non-XML object as an "object id", which the
+ * interpreter never looks up: obj[key] uses the object's string value.  Give
+ * the methods below the same id, so that object keys (symbol shims) work.
+ */
+static JSBool
+obj_ValueToPropertyId(JSContext *cx, jsval v, jsid *idp)
+{
+    JSString *str;
+
+#if JS_HAS_XML_SUPPORT
+    if (!JSVAL_IS_PRIMITIVE(v) && !OBJECT_IS_XML(cx, JSVAL_TO_OBJECT(v))) {
+        str = js_ValueToString(cx, v);
+        if (!str)
+            return JS_FALSE;
+        v = STRING_TO_JSVAL(str);
+    }
+#endif
+    return JS_ValueToId(cx, v, idp);
+}
+
 /* Proposed ECMA 15.2.4.5. */
 static JSBool
 obj_hasOwnProperty(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
@@ -1568,7 +1589,7 @@ js_HasOwnPropertyHelper(JSContext *cx, JSObject *obj, JSLookupPropOp lookup,
     JSProperty *prop;
     JSScopeProperty *sprop;
 
-    if (!JS_ValueToId(cx, argv[0], &id))
+    if (!obj_ValueToPropertyId(cx, argv[0], &id))
         return JS_FALSE;
     if (!lookup(cx, obj, id, &obj2, &prop))
         return JS_FALSE;
@@ -1643,7 +1664,7 @@ obj_propertyIsEnumerable(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     JSProperty *prop;
     JSBool ok;
 
-    if (!JS_ValueToId(cx, argv[0], &id))
+    if (!obj_ValueToPropertyId(cx, argv[0], &id))
         return JS_FALSE;
 
     if (!OBJ_LOOKUP_PROPERTY(cx, obj, id, &obj2, &prop))
@@ -1697,7 +1718,7 @@ obj_defineGetter(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         return JS_FALSE;
     }
 
-    if (!JS_ValueToId(cx, argv[0], &id))
+    if (!obj_ValueToPropertyId(cx, argv[0], &id))
         return JS_FALSE;
     if (!js_CheckRedeclaration(cx, obj, id, JSPROP_GETTER, NULL, NULL))
         return JS_FALSE;
@@ -1729,7 +1750,7 @@ obj_defineSetter(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         return JS_FALSE;
     }
 
-    if (!JS_ValueToId(cx, argv[0], &id))
+    if (!obj_ValueToPropertyId(cx, argv[0], &id))
         return JS_FALSE;
     if (!js_CheckRedeclaration(cx, obj, id, JSPROP_SETTER, NULL, NULL))
         return JS_FALSE;
@@ -1754,7 +1775,7 @@ obj_lookupGetter(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     JSProperty *prop;
     JSScopeProperty *sprop;
 
-    if (!JS_ValueToId(cx, argv[0], &id))
+    if (!obj_ValueToPropertyId(cx, argv[0], &id))
         return JS_FALSE;
     if (!OBJ_LOOKUP_PROPERTY(cx, obj, id, &pobj, &prop))
         return JS_FALSE;
@@ -1778,7 +1799,7 @@ obj_lookupSetter(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     JSProperty *prop;
     JSScopeProperty *sprop;
 
-    if (!JS_ValueToId(cx, argv[0], &id))
+    if (!obj_ValueToPropertyId(cx, argv[0], &id))
         return JS_FALSE;
     if (!OBJ_LOOKUP_PROPERTY(cx, obj, id, &pobj, &prop))
         return JS_FALSE;
@@ -2019,7 +2040,7 @@ obj_defineProperty(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         return JS_FALSE;
     }
     obj = JSVAL_TO_OBJECT(argv[0]);
-    if (!JS_ValueToId(cx, argc > 1 ? argv[1] : JSVAL_VOID, &id))
+    if (!obj_ValueToPropertyId(cx, argc > 1 ? argv[1] : JSVAL_VOID, &id))
         return JS_FALSE;
     if (!obj_definePropertyById(cx, obj, id, argc > 2 ? argv[2] : JSVAL_VOID))
         return JS_FALSE;
@@ -2084,7 +2105,7 @@ obj_getOwnPropertyDescriptor(JSContext *cx, JSObject *obj, uintN argc,
         return JS_FALSE;
     }
     obj = JSVAL_TO_OBJECT(argv[0]);
-    if (!JS_ValueToId(cx, argc > 1 ? argv[1] : JSVAL_VOID, &id))
+    if (!obj_ValueToPropertyId(cx, argc > 1 ? argv[1] : JSVAL_VOID, &id))
         return JS_FALSE;
     if (!OBJ_LOOKUP_PROPERTY(cx, obj, id, &pobj, &prop))
         return JS_FALSE;
