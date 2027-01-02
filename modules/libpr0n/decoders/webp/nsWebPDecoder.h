@@ -21,7 +21,8 @@
 }
 
 // The compressed file is collected in memory and decoded once it is complete.
-// Of an animation only the first frame is shown.
+// An animation is played by the GIF image container: the decoder composes
+// every frame at the size of the whole canvas itself.
 class nsWebPDecoder : public imgIDecoder
 {
 public:
@@ -36,7 +37,8 @@ public:
 private:
   nsresult ReadHeader();
   nsresult DecodeImage();
-  nsresult DecodePixels(PRUint8 *aBGRA);
+  nsresult DecodeAnimation();
+  nsresult AddFrame(const PRUint8 *aBGRA, PRBool aAlpha, PRInt32 aTimeout);
 
   nsCOMPtr<imgIContainer> mImage;
   nsCOMPtr<gfxIImageFrame> mFrame;
@@ -46,6 +48,7 @@ private:
   PRUint8 *mData;
   PRUint32 mLength, mCapacity;
   PRInt32 mWidth, mHeight;       // 0 until the header has been read
+  PRUint32 mFrameCount;          // frames handed to the container
   PRPackedBool mHasAlpha, mIsAnimated, mDone, mError;
 };
 

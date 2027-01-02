@@ -17,11 +17,19 @@
 // Limits against absurd files: 64 MB of input, 32 megapixels of output.
 #define WEBP_MAX_FILE_SIZE  (64 * 1024 * 1024)
 #define WEBP_MAX_PIXELS     (32 * 1024 * 1024)
+// All frames of an animation stay in memory. Above this, show only the first.
+#define WEBP_MAX_ANIM_PIXELS  (16 * 1024 * 1024)
+// As for GIF: very short frame durations are meant as "no particular speed".
+#define WEBP_MIN_DURATION   10
+#define WEBP_DEFAULT_DURATION 100
+// frame disposal of imgContainerGIF: the next frame replaces this one
+#define DISPOSE_CLEAR_FRAME 2
 
 NS_IMPL_ISUPPORTS1(nsWebPDecoder, imgIDecoder)
 
 nsWebPDecoder::nsWebPDecoder() :
   mData(nsnull), mLength(0), mCapacity(0), mWidth(0), mHeight(0),
+  mFrameCount(0),
   mHasAlpha(PR_FALSE), mIsAnimated(PR_FALSE), mDone(PR_FALSE),
   mError(PR_FALSE)
 {
@@ -126,14 +134,15 @@ nsresult nsWebPDecoder::ReadHeader()
   mWidth = features.width;
   mHeight = features.height;
   mIsAnimated = features.has_animation != 0;
-  // a frame of an animation need not cover the whole canvas
-  mHasAlpha = features.has_alpha != 0 || mIsAnimated;
+  mHasAlpha = features.has_alpha != 0;
 
   if (mObserver)
     mObserver->OnStartDecode(nsnull);
 
   nsresult rv;
-  mImage = do_CreateInstance("@mozilla.org/image/container;1", &rv);
+  mImage = do_CreateInstance(mIsAnimated
+             ? "@mozilla.org/image/container;1?type=image/gif"
+             : "@mozilla.org/image/container;1", &rv);
   if (NS_FAILED(rv))
     return rv;
   mImageLoad->SetImage(mImage);
@@ -145,17 +154,98 @@ nsresult nsWebPDecoder::ReadHeader()
   return NS_OK;
 }
 
-// Fill aBGRA (mWidth * mHeight * 4 bytes, already zeroed).
-nsresult nsWebPDecoder::DecodePixels(PRUint8 *aBGRA)
+// Draw a frame of an animation over the canvas, both with straight alpha.
+static void BlendRow(PRUint8 *aDest, const PRUint8 *aSource, PRInt32 aWidth)
 {
-  int stride = mWidth * 4;
-  size_t size = size_t(stride) * mHeight;
+  for (PRInt32 x = 0; x < aWidth; ++x, aDest += 4, aSource += 4) {
+    PRUint32 sa = aSource[3];
+    if (sa == 255) {
+      memcpy(aDest, aSource, 4);
+    } else if (sa) {
+      PRUint32 da = aDest[3] * (255 - sa) / 255;
+      PRUint32 a = sa + da;
+      for (PRInt32 c = 0; c < 3; ++c)
+        aDest[c] = (aSource[c] * sa + aDest[c] * da + a / 2) / a;
+      aDest[3] = a;
+    }
+  }
+}
 
-  if (!mIsAnimated) {
-    return WebPDecodeBGRAInto(mData, mLength, aBGRA, size, stride)
-           ? NS_OK : NS_ERROR_FAILURE;
+// Hand one picture of the size of the canvas to the container.
+nsresult nsWebPDecoder::AddFrame(const PRUint8 *aBGRA, PRBool aAlpha,
+                                 PRInt32 aTimeout)
+{
+  gfx_format format = aAlpha ? gfxIFormats::RGB_A8 : gfxIFormats::RGB;
+#if defined(XP_WIN) || defined(XP_OS2) || defined(XP_BEOS) || defined(MOZ_WIDGET_PHOTON)
+  format += 1;  // RGB to BGR, which is what libwebp wrote
+#endif
+
+  nsresult rv;
+  nsCOMPtr<gfxIImageFrame> frame =
+    do_CreateInstance("@mozilla.org/gfx/image/frame;2", &rv);
+  if (NS_FAILED(rv))
+    return rv;
+  rv = frame->Init(0, 0, mWidth, mHeight, format, 24);
+  if (NS_FAILED(rv))
+    return rv;
+
+  PRUint32 bpr = 0, abpr = 0;
+  PRUint8 *color, *alpha = nsnull;
+  frame->GetImageBytesPerRow(&bpr);
+  color = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(bpr));
+  if (aAlpha) {
+    frame->GetAlphaBytesPerRow(&abpr);
+    alpha = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(abpr));
+  }
+  if (!color || (aAlpha && !alpha)) {
+    if (color)
+      nsMemory::Free(color);
+    return NS_ERROR_OUT_OF_MEMORY;
   }
 
+  if (mIsAnimated) {
+    // the container looks at these as soon as it has the frame
+    frame->SetTimeout(aTimeout);
+    frame->SetFrameDisposalMethod(DISPOSE_CLEAR_FRAME);
+  }
+  mImage->AppendFrame(frame);
+  mFrame = frame;
+  ++mFrameCount;
+  if (mObserver)
+    mObserver->OnStartFrame(nsnull, frame);
+
+  for (PRInt32 y = 0; y < mHeight; ++y) {
+    const PRUint8 *line = aBGRA + y * mWidth * 4;
+    for (PRInt32 x = 0; x < mWidth; ++x, line += 4) {
+      color[3 * x] = line[0];
+      color[3 * x + 1] = line[1];
+      color[3 * x + 2] = line[2];
+      if (alpha)
+        alpha[x] = line[3];
+    }
+    if (alpha)
+      frame->SetAlphaData(alpha, abpr, y * abpr);
+    frame->SetImageData(color, bpr, y * bpr);
+  }
+
+  if (mIsAnimated)
+    mImage->EndFrameDecode(mFrameCount, aTimeout);
+  if (mObserver) {
+    nsIntRect r(0, 0, mWidth, mHeight);
+    mObserver->OnDataAvailable(nsnull, frame, &r);
+    mObserver->OnStopFrame(nsnull, frame);
+  }
+
+  nsMemory::Free(color);
+  if (alpha)
+    nsMemory::Free(alpha);
+  return NS_OK;
+}
+
+// Compose the frames one after the other on a transparent canvas, as browsers
+// do (the background colour of the file is ignored).
+nsresult nsWebPDecoder::DecodeAnimation()
+{
   WebPData data;
   data.bytes = mData;
   data.size = mLength;
@@ -163,19 +253,79 @@ nsresult nsWebPDecoder::DecodePixels(PRUint8 *aBGRA)
   if (!demux)
     return NS_ERROR_FAILURE;
 
-  nsresult rv = NS_ERROR_FAILURE;
-  WebPIterator frame;
-  if (WebPDemuxGetFrame(demux, 1, &frame)) {
-    if (frame.x_offset >= 0 && frame.y_offset >= 0 &&
-        frame.width > 0 && frame.width <= mWidth - frame.x_offset &&
-        frame.height > 0 && frame.height <= mHeight - frame.y_offset) {
-      size_t skip = size_t(frame.y_offset) * stride + frame.x_offset * 4;
-      if (WebPDecodeBGRAInto(frame.fragment.bytes, frame.fragment.size,
-                             aBGRA + skip, size - skip, stride))
-        rv = NS_OK;
+  PRUint32 count = WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
+  PRUint32 loops = WebPDemuxGetI(demux, WEBP_FF_LOOP_COUNT);
+  if (count > 1 && count > PRUint32(WEBP_MAX_ANIM_PIXELS / (mWidth * mHeight)))
+    count = 1;
+
+  // the file counts how often to play (0: for ever), the container how often
+  // to start again (-1: for ever)
+  mImage->SetLoopCount(PRInt32(loops) - 1);
+
+  PRUint32 stride = mWidth * 4;
+  PRUint32 size = stride * mHeight;
+  PRUint8 *canvas = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(size));
+  nsresult rv = canvas ? NS_OK : NS_ERROR_OUT_OF_MEMORY;
+  if (canvas)
+    memset(canvas, 0, size);
+
+  // area of the previous frame, if it is to be cleared before the next one
+  nsIntRect clear(0, 0, 0, 0);
+
+  for (PRUint32 n = 1; NS_SUCCEEDED(rv) && n <= count; ++n) {
+    WebPIterator iter;
+    if (!WebPDemuxGetFrame(demux, n, &iter)) {
+      rv = NS_ERROR_FAILURE;
+      break;
     }
-    WebPDemuxReleaseIterator(&frame);
+
+    PRUint8 *pixels = nsnull;
+    PRUint32 rowBytes = iter.width * 4;
+    if (iter.x_offset >= 0 && iter.y_offset >= 0 &&
+        iter.width > 0 && iter.width <= mWidth - iter.x_offset &&
+        iter.height > 0 && iter.height <= mHeight - iter.y_offset) {
+      pixels = NS_STATIC_CAST(PRUint8*,
+                              nsMemory::Alloc(rowBytes * iter.height));
+    }
+    if (!pixels ||
+        !WebPDecodeBGRAInto(iter.fragment.bytes, iter.fragment.size,
+                            pixels, rowBytes * iter.height, rowBytes)) {
+      rv = NS_ERROR_FAILURE;
+    } else {
+      PRInt32 y;
+      for (y = clear.y; y < clear.y + clear.height; ++y)
+        memset(canvas + y * stride + clear.x * 4, 0, clear.width * 4);
+
+      for (y = 0; y < iter.height; ++y) {
+        PRUint8 *dest = canvas + (iter.y_offset + y) * stride +
+                        iter.x_offset * 4;
+        if (iter.blend_method == WEBP_MUX_BLEND)
+          BlendRow(dest, pixels + y * rowBytes, iter.width);
+        else
+          memcpy(dest, pixels + y * rowBytes, rowBytes);
+      }
+
+      if (iter.dispose_method == WEBP_MUX_DISPOSE_BACKGROUND)
+        clear.SetRect(iter.x_offset, iter.y_offset, iter.width, iter.height);
+      else
+        clear.SetRect(0, 0, 0, 0);
+
+      PRBool alpha = PR_FALSE;
+      for (PRUint32 i = 3; i < size && !alpha; i += 4)
+        alpha = canvas[i] != 255;
+
+      PRInt32 timeout = iter.duration > WEBP_MIN_DURATION
+                        ? iter.duration : WEBP_DEFAULT_DURATION;
+      rv = AddFrame(canvas, alpha, timeout);
+    }
+
+    if (pixels)
+      nsMemory::Free(pixels);
+    WebPDemuxReleaseIterator(&iter);
   }
+
+  if (canvas)
+    nsMemory::Free(canvas);
   WebPDemuxDelete(demux);
   return rv;
 }
@@ -185,75 +335,34 @@ nsresult nsWebPDecoder::DecodeImage()
   // one attempt only, whatever happens
   mDone = PR_TRUE;
 
-  PRUint32 stride = mWidth * 4;
-  PRUint8 *pixels = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(stride * mHeight));
-  if (!pixels)
-    return NS_ERROR_OUT_OF_MEMORY;
-  memset(pixels, 0, stride * mHeight);
-
-  nsresult rv = DecodePixels(pixels);
-
-  gfx_format format = gfxIFormats::RGB;
-  if (mHasAlpha)
-    mImage->GetPreferredAlphaChannelFormat(&format);
-#if defined(XP_WIN) || defined(XP_OS2) || defined(XP_BEOS) || defined(MOZ_WIDGET_PHOTON)
-  format += 1;  // RGB to BGR, which is what libwebp wrote
-#endif
-
-  if (NS_SUCCEEDED(rv)) {
-    mFrame = do_CreateInstance("@mozilla.org/gfx/image/frame;2", &rv);
-  }
-  if (NS_SUCCEEDED(rv)) {
-    rv = mFrame->Init(0, 0, mWidth, mHeight, format, 24);
-  }
-
-  PRUint32 bpr = 0, abpr = 0;
-  PRUint8 *color = nsnull, *alpha = nsnull;
-  if (NS_SUCCEEDED(rv)) {
-    mFrame->GetImageBytesPerRow(&bpr);
-    color = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(bpr));
-    if (mHasAlpha) {
-      mFrame->GetAlphaBytesPerRow(&abpr);
-      alpha = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(abpr));
-    }
-    if (!color || (mHasAlpha && !alpha))
-      rv = NS_ERROR_OUT_OF_MEMORY;
+  nsresult rv;
+  if (mIsAnimated) {
+    rv = DecodeAnimation();
+    // a damaged later frame leaves the frames before it
+    if (mFrameCount)
+      rv = NS_OK;
+  } else {
+    PRUint32 stride = mWidth * 4;
+    PRUint32 size = stride * mHeight;
+    PRUint8 *pixels = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(size));
+    if (!pixels)
+      return NS_ERROR_OUT_OF_MEMORY;
+    rv = WebPDecodeBGRAInto(mData, mLength, pixels, size, stride)
+         ? AddFrame(pixels, mHasAlpha, 0) : NS_ERROR_FAILURE;
+    nsMemory::Free(pixels);
   }
 
   if (NS_SUCCEEDED(rv)) {
-    mImage->AppendFrame(mFrame);
-    if (mObserver)
-      mObserver->OnStartFrame(nsnull, mFrame);
-
-    for (PRInt32 y = 0; y < mHeight; ++y) {
-      const PRUint8 *line = pixels + y * stride;
-      for (PRInt32 x = 0; x < mWidth; ++x, line += 4) {
-        color[3 * x] = line[0];
-        color[3 * x + 1] = line[1];
-        color[3 * x + 2] = line[2];
-        if (alpha)
-          alpha[x] = line[3];
-      }
-      if (alpha)
-        mFrame->SetAlphaData(alpha, abpr, y * abpr);
-      mFrame->SetImageData(color, bpr, y * bpr);
-    }
-
+    mImage->DecodingComplete();
     if (mObserver) {
-      nsIntRect r(0, 0, mWidth, mHeight);
-      mObserver->OnDataAvailable(nsnull, mFrame, &r);
-      mObserver->OnStopFrame(nsnull, mFrame);
       mObserver->OnStopContainer(nsnull, mImage);
       mObserver->OnStopDecode(nsnull, NS_OK, nsnull);
     }
-    mFrame->SetMutable(PR_FALSE);
+    // an animation is not optimized
+    if (!mIsAnimated)
+      mFrame->SetMutable(PR_FALSE);
   }
 
-  if (color)
-    nsMemory::Free(color);
-  if (alpha)
-    nsMemory::Free(alpha);
-  nsMemory::Free(pixels);
   return rv;
 }
 
