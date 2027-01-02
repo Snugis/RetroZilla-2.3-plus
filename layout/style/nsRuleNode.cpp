@@ -3998,6 +3998,10 @@ nsRuleNode::ComputePositionData(nsStyleStruct* aStartStruct,
              SETCOORD_LPAH, aContext, mPresContext, inherited);
   SetCoord(posData.mMinWidth, pos->mMinWidth, parentPos->mMinWidth,
            SETCOORD_LPH, aContext, mPresContext, inherited);
+  if (eCSSUnit_Inherit == posData.mMinWidth.GetUnit())
+    pos->mMinWidthSet = parentPos->mMinWidthSet;
+  else if (eCSSUnit_Null != posData.mMinWidth.GetUnit())
+    pos->mMinWidthSet = PR_TRUE;
   if (! SetCoord(posData.mMaxWidth, pos->mMaxWidth, parentPos->mMaxWidth,
                  SETCOORD_LPH, aContext, mPresContext, inherited)) {
     if (eCSSUnit_None == posData.mMaxWidth.GetUnit()) {

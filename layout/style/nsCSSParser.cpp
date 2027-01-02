@@ -7232,6 +7232,7 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
       return PR_FALSE;
     }
     grow = mToken.mNumber;
+    basis = 0.0f;
   }
   else if (eCSSToken_Dimension == mToken.mType ||
            eCSSToken_Percentage == mToken.mType) {
@@ -7263,11 +7264,13 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
       continue;
     }
     if (eCSSToken_Dimension == mToken.mType) {
+      basis = -1.0f;
       continue;
     }
     if (eCSSToken_Ident == mToken.mType) {
       nsCSSKeyword keyword = nsCSSKeywords::LookupKeyword(mToken.mIdent);
       if (eCSSKeyword_auto == keyword || eCSSKeyword_content == keyword) {
+        basis = -1.0f;
         continue;
       }
     }

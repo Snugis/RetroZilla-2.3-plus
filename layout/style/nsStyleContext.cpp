@@ -37,6 +37,7 @@
  *
  * ***** END LICENSE BLOCK ***** */
  
+#include "nsCSSAnonBoxes.h"
 #include "nsStyleConsts.h"
 #include "nsString.h"
 #include "nsPresContext.h"
@@ -382,6 +383,32 @@ nsStyleContext::ApplyStyleFixups(nsPresContext* aPresContext)
     {
       nsStyleText* uniqueText = (nsStyleText*)GetUniqueStyleData(eStyleStruct_Text);
       uniqueText->mTextAlign = NS_STYLE_TEXT_ALIGN_DEFAULT;
+    }
+  }
+
+  // The children of a flex container are blocks, whatever their display says.
+  // (Anonymous boxes, among them text, are left alone.)
+  if (mParent && mParent->GetStyleDisplay()->mDisplay == NS_STYLE_DISPLAY_FLEX &&
+      !(mPseudoTag && nsCSSAnonBoxes::IsAnonBox(mPseudoTag))) {
+    PRUint8 display = disp->mDisplay;
+    if (display == NS_STYLE_DISPLAY_INLINE ||
+        display == NS_STYLE_DISPLAY_INLINE_BLOCK ||
+        display == NS_STYLE_DISPLAY_INLINE_TABLE ||
+        display == NS_STYLE_DISPLAY_INLINE_FLEX ||
+        disp->mFloats != NS_STYLE_FLOAT_NONE) {
+      nsStyleDisplay* unique =
+        (nsStyleDisplay*)GetUniqueStyleData(eStyleStruct_Display);
+      if (unique) {
+        if (display == NS_STYLE_DISPLAY_INLINE_TABLE)
+          unique->mDisplay = NS_STYLE_DISPLAY_TABLE;
+        else if (display == NS_STYLE_DISPLAY_INLINE_FLEX)
+          unique->mDisplay = NS_STYLE_DISPLAY_FLEX;
+        else if (display == NS_STYLE_DISPLAY_INLINE ||
+                 display == NS_STYLE_DISPLAY_INLINE_BLOCK)
+          unique->mDisplay = NS_STYLE_DISPLAY_BLOCK;
+        unique->mFloats = NS_STYLE_FLOAT_NONE;
+        disp = unique;
+      }
     }
   }
 

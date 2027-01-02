@@ -87,6 +87,10 @@ nsresult
 NS_NewBlockFrame(nsIPresShell* aPresShell, nsIFrame** aNewFrame,
                  PRUint32 aFlags = 0);
 
+// A frame for "display: flex"
+nsresult
+NS_NewFlexFrame(nsIPresShell* aPresShell, nsIFrame** aNewFrame);
+
 // Special Generated Content Frame
 nsresult
 NS_NewAttributeContent(nsNodeInfoManager *aNodeInfoManager,

@@ -915,6 +915,7 @@ nsStylePosition::nsStylePosition(void)
   mOffset.SetBottom(autoCoord);
   mWidth.SetAutoValue();
   mMinWidth.SetCoordValue(0);
+  mMinWidthSet = PR_FALSE;
   mMaxWidth.Reset();
   mHeight.SetAutoValue();
   mMinHeight.SetCoordValue(0);
@@ -941,6 +942,7 @@ nsChangeHint nsStylePosition::CalcDifference(const nsStylePosition& aOther) cons
   if ((mOffset == aOther.mOffset) &&
       (mWidth == aOther.mWidth) &&
       (mMinWidth == aOther.mMinWidth) &&
+      (mMinWidthSet == aOther.mMinWidthSet) &&
       (mMaxWidth == aOther.mMaxWidth) &&
       (mHeight == aOther.mHeight) &&
       (mMinHeight == aOther.mMinHeight) &&

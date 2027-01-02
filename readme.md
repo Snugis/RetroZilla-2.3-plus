@@ -103,21 +103,19 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   every page and made scrolling crawl); and the sibling restyle for the structural pseudo-classes
   (`:first-child`, `:nth-child()`, …) is skipped while the frames of existing content are rebuilt,
   so a table cell whose child has an `::after` rule no longer rebuilds it forever
-* flexbox containers: `display: flex` / `inline-flex`, `flex-direction: row | column`,
-  `flex` / `flex-grow`, `align-items`, `justify-content`, `order` (mapped onto
-  `-moz-box-ordinal-group`, so `order: -1` sorts before the default group and three-column sites
-  like old-games.ru lay out side by side). `flex-wrap` / `flex-flow` wrap row containers into
-  lines. A percentage `flex-basis` given in the `flex` shorthand with a positive grow factor
-  sizes columns. A block child keeps an explicit `height` / `width` even when its content sticks
-  out of it, and positioned or overflowing content no longer stretches it. `flex-shrink`, other
-  `flex-basis` forms, `align-self`, wrapping of columns and the `*-reverse` directions are not
-  supported; CSS grid is not supported
-* known problems: a `display: flex` block that holds only text or inline elements can still get
-  zero width when it follows another flex block; an `overflow: hidden` item of a flex row can get
-  zero width
+* flexbox containers: `display: flex` has its own layout frame (`nsFlexFrame`) with
+  `flex-direction: row | column`, `flex` / `flex-grow`, `align-items`, `justify-content`, `order`,
+  auto margins, absolutely positioned children and `flex-wrap` / `flex-flow` for row containers.
+  Items shrink down to their content when the row is too narrow, `min-width` / `max-width` are
+  honoured, and a bare run of text becomes an item of its own. `display: inline-flex` and XUL
+  boxes still use the older box emulation. A percentage `flex-basis` given in the `flex` shorthand
+  with a positive grow factor sizes columns (an approximation). The `flex-shrink` and `flex-basis`
+  properties, other basis forms, `align-self`, `gap`, wrapping of columns and the `*-reverse`
+  directions are not supported; CSS grid is not supported
 * a block that uses `mask-image` (not supported) does not paint its background colour, so icon
   masks no longer show up as solid squares
-* a percentage `max-width` no longer shrinks images inside tables and floats to a few pixels
+* a percentage `max-width` no longer shrinks images, or collapses blocks, while the containing
+  block is still being sized to its content (tables, floats, flex items)
 * custom properties: `--name: value` declarations and `var(--name)` / `var(--name, fallback)` in
   any property value, in a `style` attribute and in a single declaration. `var()` is resolved
   textually before the declaration is parsed, so a `calc()` in the value works too. `var()` is not resolved
@@ -142,5 +140,5 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
   flexbox 22, flex-wrap 13,
   flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8, calc 14, rem-test 12, selectors-api,
-  dom-api, border-radius): all passing
+  dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43): all passing
 

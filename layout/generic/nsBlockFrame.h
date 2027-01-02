@@ -661,8 +661,9 @@ protected:
 
   friend class nsBlockReflowState;
 
+  nsAbsoluteContainingBlock mAbsoluteContainer;  // also used by nsFlexFrame
+
 private:
-  nsAbsoluteContainingBlock mAbsoluteContainer;
 
 
 #ifdef DEBUG

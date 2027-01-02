@@ -681,6 +681,9 @@ struct nsStylePosition : public nsStyleStruct {
   nsStyleCoord  mMaxHeight;             // [reset] coord, percent, null, inherit
   PRUint8       mBoxSizing;             // [reset] see nsStyleConsts.h
   nsStyleCoord  mZIndex;                // [reset] 
+  // whether min-width was declared: a flex item without it does not shrink
+  // below its content, one with "min-width: 0" does
+  PRPackedBool mMinWidthSet;
 };
 
 struct nsStyleTextReset : public nsStyleStruct {

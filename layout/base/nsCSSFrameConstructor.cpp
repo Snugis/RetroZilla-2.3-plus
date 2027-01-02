@@ -5978,6 +5978,11 @@ nsCSSFrameConstructor::ConstructXULFrame(nsFrameConstructorState& aState,
   PRBool isXULNS = (aNameSpaceID == kNameSpaceID_XUL);
   PRBool isXULDisplay = IsXULDisplayType(display);
 
+  // an HTML flex container has a frame of its own (nsFlexFrame)
+  if (!isXULNS && display->mDisplay == NS_STYLE_DISPLAY_FLEX) {
+    isXULDisplay = PR_FALSE;
+  }
+
   // don't apply xul display types to tag based frames
   if (isXULDisplay && !isXULNS) {
     isXULDisplay = !IsSpecialContent(aContent, aTag, aNameSpaceID,
@@ -6697,8 +6702,11 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     
     // Initialize it
     nsIFrame* scrolledFrame = nsnull;
-    NS_NewAreaFrame(mPresShell, &scrolledFrame, NS_BLOCK_SPACE_MGR |
-                    NS_BLOCK_SHRINK_WRAP | NS_BLOCK_MARGIN_ROOT);
+    if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+      NS_NewFlexFrame(mPresShell, &scrolledFrame);
+    else
+      NS_NewAreaFrame(mPresShell, &scrolledFrame, NS_BLOCK_SPACE_MGR |
+                      NS_BLOCK_SHRINK_WRAP | NS_BLOCK_MARGIN_ROOT);
     nsFrameItems blockItem;
     rv = ConstructBlock(aState,
                         scrolledContentStyle->GetStyleDisplay(), aContent,
@@ -6719,6 +6727,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
   // See if the frame is absolute or fixed positioned
   else if (aDisplay->IsAbsolutelyPositioned() &&
            (NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay ||
+            NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay ||
             NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay)) {
 
     if (!aHasPseudoParent && !aState.mPseudoFrames.IsEmpty()) {
@@ -6726,7 +6735,10 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     }
 
     // Create a frame to wrap up the absolute positioned item
-    NS_NewAbsoluteItemWrapperFrame(mPresShell, &newFrame);
+    if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+      NS_NewFlexFrame(mPresShell, &newFrame);
+    else
+      NS_NewAbsoluteItemWrapperFrame(mPresShell, &newFrame);
 
     rv = ConstructBlock(aState, aDisplay, aContent,
                         aState.GetGeometricParent(aDisplay, aParentFrame), aParentFrame,
@@ -6740,12 +6752,16 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
   // See if the frame is floated and it's a block frame
   else if (aDisplay->IsFloating() &&
            (NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay ||
+            NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay ||
             NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay)) {
     if (!aHasPseudoParent && !aState.mPseudoFrames.IsEmpty()) {
       ProcessPseudoFrames(aState, aFrameItems); 
     }
     // Create an area frame
-    NS_NewFloatingItemWrapperFrame(mPresShell, &newFrame);
+    if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+      NS_NewFlexFrame(mPresShell, &newFrame);
+    else
+      NS_NewFloatingItemWrapperFrame(mPresShell, &newFrame);
 
     rv = ConstructBlock(aState, aDisplay, aContent, 
                         aState.GetGeometricParent(aDisplay, aParentFrame),
@@ -6760,6 +6776,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
   // See if it's relatively positioned
   else if ((NS_STYLE_POSITION_RELATIVE == aDisplay->mPosition) &&
            ((NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay) ||
+            (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay) ||
             (NS_STYLE_DISPLAY_INLINE == aDisplay->mDisplay) ||
             (NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay))) {
     if (!aHasPseudoParent && !aState.mPseudoFrames.IsEmpty()) {
@@ -6767,9 +6784,13 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     }
     // Is it block-level or inline-level?
     if ((NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay) ||
+        (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay) ||
         (NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay)) {
       // Create a wrapper frame. No space manager, though
-      NS_NewRelativeItemWrapperFrame(mPresShell, &newFrame);
+      if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+        NS_NewFlexFrame(mPresShell, &newFrame);
+      else
+        NS_NewRelativeItemWrapperFrame(mPresShell, &newFrame);
       // XXXbz should we be passing in a non-null aContentParentFrame?
       ConstructBlock(aState, aDisplay, aContent,
                      aParentFrame, nsnull, aStyleContext, &newFrame,
@@ -6786,6 +6807,7 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
   }
   // See if it's a block frame of some sort
   else if ((NS_STYLE_DISPLAY_BLOCK == aDisplay->mDisplay) ||
+           (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay) ||
            (NS_STYLE_DISPLAY_LIST_ITEM == aDisplay->mDisplay) ||
            (NS_STYLE_DISPLAY_RUN_IN == aDisplay->mDisplay) ||
            (NS_STYLE_DISPLAY_COMPACT == aDisplay->mDisplay) ||
@@ -6798,7 +6820,9 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
       flags = NS_BLOCK_SPACE_MGR | NS_BLOCK_MARGIN_ROOT;
     }
     // Create the block frame
-    rv = NS_NewBlockFrame(mPresShell, &newFrame, flags);
+    rv = (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay)
+      ? NS_NewFlexFrame(mPresShell, &newFrame)
+      : NS_NewBlockFrame(mPresShell, &newFrame, flags);
     if (NS_SUCCEEDED(rv)) { // That worked so construct the block and its children
       // XXXbz should we be passing in a non-null aContentParentFrame?
       rv = ConstructBlock(aState, aDisplay, aContent,
@@ -8712,6 +8736,17 @@ nsCSSFrameConstructor::ContentAppended(nsIContent*     aContainer,
   if (! parentFrame)
     return NS_OK;
 
+  // Text in a flex container goes into anonymous blocks: build them anew.
+  if (aContainer &&
+      NS_STYLE_DISPLAY_FLEX == parentFrame->GetStyleDisplay()->mDisplay) {
+    PRUint32 count = aContainer->GetChildCount();
+    for (PRUint32 i = aNewIndexInContainer; i < count; ++i) {
+      nsIContent* child = aContainer->GetChildAt(i);
+      if (child->IsContentOfType(nsIContent::eTEXT) && !IsOnlyWhitespace(child))
+        return RecreateFramesForContent(aContainer);
+    }
+  }
+
   // See if we have an XBL insertion point. If so, then that's our
   // real parent frame; if not, then the frame hasn't been built yet
   // and we just bail.
@@ -9331,6 +9366,14 @@ nsCSSFrameConstructor::ContentInserted(nsIContent*            aContainer,
   }
 
   nsresult rv = NS_OK;
+
+  if (aContainer && aChild && aChild->IsContentOfType(nsIContent::eTEXT) &&
+      !IsOnlyWhitespace(aChild)) {
+    nsIFrame* container = GetFrameFor(aContainer);
+    if (container &&
+        NS_STYLE_DISPLAY_FLEX == container->GetStyleDisplay()->mDisplay)
+      return RecreateFramesForContent(aContainer);
+  }
 
 #ifdef MOZ_XUL
   if (NotifyListBoxBody(mPresShell->GetPresContext(), aContainer, aChild,
@@ -13479,6 +13522,51 @@ nsCSSFrameConstructor::ConstructBlock(nsFrameConstructorState& aState,
 
   CreateAnonymousFrames(aContent->Tag(), aState, aContent, blockFrame,
                         PR_FALSE, childItems);
+
+  // A run of text in a flex container is one flex item: put it into an
+  // anonymous block.  White space and <br> make no item.
+  if (NS_STYLE_DISPLAY_FLEX == blockStyle->GetStyleDisplay()->mDisplay) {
+    nsFrameItems items, text;
+    nsIFrame* kid = childItems.childList;
+    while (kid || text.childList) {
+      nsIFrame* next = kid ? kid->GetNextSibling() : nsnull;
+      if (kid)
+        kid->SetNextSibling(nsnull);
+      if (kid && (nsLayoutAtoms::brFrame == kid->GetType() ||
+                  (nsLayoutAtoms::textFrame == kid->GetType() &&
+                   IsOnlyWhitespace(kid->GetContent())))) {
+        kid->Destroy(aState.mPresContext);
+      }
+      else if (kid && nsLayoutAtoms::textFrame == kid->GetType()) {
+        text.AddChild(kid);
+      }
+      else {
+        if (text.childList) {
+          nsRefPtr<nsStyleContext> anonStyle = mPresShell->StyleSet()->
+            ResolvePseudoStyleFor(aContent, nsCSSAnonBoxes::mozAnonymousBlock,
+                                  blockStyle);
+          nsIFrame* anon = nsnull;
+          NS_NewBlockFrame(mPresShell, &anon);
+          if (anon) {
+            InitAndRestoreFrame(aState, aContent, blockFrame, anonStyle,
+                                nsnull, anon);
+            for (nsIFrame* f = text.childList; f; f = f->GetNextSibling()) {
+              f->SetParent(anon);
+              aState.mFrameManager->ReParentStyleContext(f);
+            }
+            anon->SetInitialChildList(aState.mPresContext, nsnull,
+                                      text.childList);
+            items.AddChild(anon);
+          }
+          text = nsFrameItems();
+        }
+        if (kid)
+          items.AddChild(kid);
+      }
+      kid = next;
+    }
+    childItems = items;
+  }
 
   // Set the frame's initial child list
   blockFrame->SetInitialChildList(aState.mPresContext, nsnull,
