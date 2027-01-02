@@ -21,6 +21,19 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * `let` (block scoping, contextual keyword), optional `catch` binding
 * template literals, arrow functions with lexical `this`, object literal shorthand
   (`{a, b}` and `{f(x){...}}`), default parameter values
+* `??`, optional chaining (`a?.b`, `a?.[k]`, `f?.()`) and `for…of` over arrays, strings,
+  array-likes (`NodeList`), `Map` / `Set` and other objects with an iterator; `const` in a loop
+  head is a binding of the loop. Closures made in a loop still share one `let` / `const` binding,
+  and leaving a `for…of` early does not call the iterator's `return()`
+* spread in array literals, calls, `new` and object literals, rest parameters and rest in array and
+  object destructuring. Defaults inside a destructuring pattern (`[a = 1]`, `{b = 2}`) are not
+  supported; `toString()` shows a rest parameter as a `var` taken from `arguments`
+* `class` declarations and expressions with `extends` and `super`, static members, getters and
+  setters, computed names, instance and static fields, subclasses of `Error`. Not as in the
+  standard: `this` before `super()` is not a ReferenceError; a subclass of `Array` takes the
+  constructor arguments and has array methods, but is not a real array (`length` does not follow
+  `a[i] = v`, `Array.isArray` is false); private `#` members are not supported; `toString()` of a
+  class prints only its constructor
 * ES3/ES5 conformance fixes found with Acid3: array literal elisions are real holes
   (`1 in ['a', , 'c']` is false, the length still counts them), `Number.prototype.toString(undefined)`
   uses base 10 and an out-of-range radix throws `RangeError`, a `\uXXXX` escape that does not
@@ -62,8 +75,7 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   same single rectangle (an inline element does not get one rect per line box)
 
 * `Symbol` (an object with a unique string value: `typeof` gives `object`), `Map`, `Set`,
-  `WeakMap`, `WeakSet`, with iterators that `Array.from` accepts (`for...of` and spread are still
-  syntax errors)
+  `WeakMap`, `WeakSet`, with iterators that `for…of`, spread and `Array.from` accept
 * `new Event()` / `new CustomEvent()` (`instanceof CustomEvent` is false), `URL`,
   `URLSearchParams`, `matchMedia()` (width, height, orientation, resolution and the common
   user-preference queries)
@@ -140,5 +152,5 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
   flexbox 22, flex-wrap 13,
   flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8, calc 14, rem-test 12, selectors-api,
-  dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43): all passing
+  dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146): all passing
 

@@ -57,12 +57,14 @@
 #include "jsgc.h"
 #include "jsinterp.h"
 #include "jsiter.h"
+#include "jsparse.h"
 #include "jslock.h"
 #include "jsnum.h"
 #include "jsobj.h"
 #include "jsopcode.h"
 #include "jsscope.h"
 #include "jsscript.h"
+#include "jsstr.h"
 
 #if JS_HAS_XML_SUPPORT
 #include "jsxml.h"
@@ -343,6 +345,189 @@ js_CloseNativeIterator(JSContext *cx, JSObject *iterobj)
 }
 
 /*
+ * for-of.  The loop gets a native iterator object that never escapes to
+ * scripts: its parent slot holds either an array-like object that is read by
+ * index, or an object with a next() method (FOROF_PROTOCOL).  The index is
+ * kept above the flag bits; the state slot stays null, so that closing the
+ * iterator does nothing.
+ */
+#define FOROF_PROTOCOL  0x10
+#define FOROF_SHIFT     5
+#define FOROF_LIMIT     ((jsuint) 1 << 24)
+
+static JSBool
+ReportNotIterable(JSContext *cx)
+{
+    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL, JSMSG_NOT_ITERABLE);
+    return JS_FALSE;
+}
+
+/* Find obj[Symbol.iterator], where Symbol is the one of the script's global. */
+static JSBool
+GetSymbolIterator(JSContext *cx, JSObject *obj, jsval *fvalp)
+{
+    JSObject *global, *parent;
+    jsval v;
+    JSString *str;
+    JSAtom *atom;
+
+    *fvalp = JSVAL_VOID;
+    global = (cx->fp && cx->fp->scopeChain)
+             ? cx->fp->scopeChain
+             : cx->globalObject;
+    if (!global)
+        return JS_TRUE;
+    while ((parent = OBJ_GET_PARENT(cx, global)) != NULL)
+        global = parent;
+    if (!JS_GetProperty(cx, global, "Symbol", &v))
+        return JS_FALSE;
+    if (JSVAL_IS_PRIMITIVE(v))
+        return JS_TRUE;
+    if (!JS_GetProperty(cx, JSVAL_TO_OBJECT(v), "iterator", &v))
+        return JS_FALSE;
+    if (JSVAL_IS_VOID(v))
+        return JS_TRUE;
+    str = js_ValueToString(cx, v);
+    if (!str)
+        return JS_FALSE;
+    atom = js_AtomizeString(cx, str, 0);
+    if (!atom)
+        return JS_FALSE;
+    return OBJ_GET_PROPERTY(cx, obj, ATOM_TO_JSID(atom), fvalp);
+}
+
+static JSBool
+InitForOfIterator(JSContext *cx, jsval *vp)
+{
+    JSObject *obj, *iterobj;
+    JSClass *clasp;
+    JSTempValueRooter tvr;
+    jsval fval, v;
+    uintN flags;
+    JSBool ok;
+
+    if (JSVAL_IS_NULL(*vp) || JSVAL_IS_VOID(*vp))
+        return ReportNotIterable(cx);
+    if (!js_ValueToObject(cx, *vp, &obj) || !obj)
+        return JS_FALSE;
+
+    flags = JSITER_FOROF;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, obj, &tvr);
+    ok = JS_FALSE;
+    clasp = OBJ_GET_CLASS(cx, obj);
+    if (clasp != &js_ArrayClass && clasp != &js_StringClass &&
+        clasp != &js_ArgumentsClass) {
+        if (!GetSymbolIterator(cx, obj, &fval))
+            goto out;
+        if (JS_TypeOfValue(cx, fval) == JSTYPE_FUNCTION) {
+            if (!js_InternalCall(cx, obj, fval, 0, NULL, &v))
+                goto out;
+            if (JSVAL_IS_PRIMITIVE(v)) {
+                ReportNotIterable(cx);
+                goto out;
+            }
+            obj = JSVAL_TO_OBJECT(v);
+            tvr.u.value = v;
+            flags |= FOROF_PROTOCOL;
+        } else {
+            if (!JS_GetProperty(cx, obj, "length", &v))
+                goto out;
+            if (!JSVAL_IS_NUMBER(v)) {
+                if (!JS_GetProperty(cx, obj, "next", &v))
+                    goto out;
+                if (JS_TypeOfValue(cx, v) != JSTYPE_FUNCTION) {
+                    ReportNotIterable(cx);
+                    goto out;
+                }
+                flags |= FOROF_PROTOCOL;
+            }
+        }
+    }
+
+    iterobj = js_NewObject(cx, &js_IteratorClass, NULL, NULL);
+    if (!iterobj)
+        goto out;
+    iterobj->slots[JSSLOT_PARENT] = OBJECT_TO_JSVAL(obj);
+    iterobj->slots[JSSLOT_ITER_STATE] = JSVAL_NULL;
+    iterobj->slots[JSSLOT_ITER_FLAGS] = INT_TO_JSVAL(flags);
+    *vp = OBJECT_TO_JSVAL(iterobj);
+    ok = JS_TRUE;
+
+  out:
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
+}
+
+static JSBool
+CallForOfNext(JSContext *cx, JSObject *iterobj, uintN flags, jsval *rval)
+{
+    JSObject *obj;
+    JSTempValueRooter tvr;
+    jsval v, done;
+    JSString *str;
+    const jschar *chars;
+    jsuint index, length, n;
+    JSBool ok, isDone;
+
+    obj = JSVAL_TO_OBJECT(iterobj->slots[JSSLOT_PARENT]);
+    if (flags & FOROF_PROTOCOL) {
+        if (!JS_GetProperty(cx, obj, "next", &v) ||
+            !js_InternalCall(cx, obj, v, 0, NULL, &v)) {
+            return JS_FALSE;
+        }
+        if (JSVAL_IS_PRIMITIVE(v))
+            return ReportNotIterable(cx);
+        JS_PUSH_SINGLE_TEMP_ROOT(cx, v, &tvr);
+        ok = JS_GetProperty(cx, JSVAL_TO_OBJECT(v), "done", &done) &&
+             js_ValueToBoolean(cx, done, &isDone);
+        if (ok) {
+            if (isDone)
+                *rval = JSVAL_HOLE;
+            else
+                ok = JS_GetProperty(cx, JSVAL_TO_OBJECT(v), "value", rval);
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return ok;
+    }
+
+    index = (jsuint) JSVAL_TO_INT(iterobj->slots[JSSLOT_ITER_FLAGS])
+            >> FOROF_SHIFT;
+    *rval = JSVAL_HOLE;
+    if (index >= FOROF_LIMIT)
+        return JS_TRUE;
+    n = 1;
+    if (OBJ_GET_CLASS(cx, obj) == &js_StringClass) {
+        str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+        if (!str)
+            return JS_FALSE;
+        length = JSSTRING_LENGTH(str);
+        if (index >= length)
+            return JS_TRUE;
+        /* One code point: keep a surrogate pair together. */
+        chars = JSSTRING_CHARS(str);
+        if (chars[index] >= 0xD800 && chars[index] <= 0xDBFF &&
+            index + 1 < length &&
+            chars[index + 1] >= 0xDC00 && chars[index + 1] <= 0xDFFF) {
+            n = 2;
+        }
+        str = js_NewStringCopyN(cx, chars + index, n, 0);
+        if (!str)
+            return JS_FALSE;
+        *rval = STRING_TO_JSVAL(str);
+    } else {
+        if (!js_GetLengthProperty(cx, obj, &length))
+            return JS_FALSE;
+        if (index >= length)
+            return JS_TRUE;
+        if (!OBJ_GET_PROPERTY(cx, obj, INT_TO_JSID((jsint) index), rval))
+            return JS_FALSE;
+    }
+    iterobj->slots[JSSLOT_ITER_FLAGS] =
+        INT_TO_JSVAL(flags | ((index + n) << FOROF_SHIFT));
+    return JS_TRUE;
+}
+
+/*
  * Call ToObject(v).__iterator__(keyonly) if ToObject(v).__iterator__ exists.
  * Otherwise construct the defualt iterator.
  */
@@ -356,6 +541,9 @@ js_ValueToIterator(JSContext *cx, uintN flags, jsval *vp)
     JSObject *iterobj;
     jsval arg;
     JSString *str;
+
+    if (flags & JSITER_FOROF)
+        return InitForOfIterator(cx, vp);
 
     JS_ASSERT(!(flags & ~(JSITER_ENUMERATE |
                           JSITER_FOREACH |
@@ -599,6 +787,9 @@ js_CallIteratorNext(JSContext *cx, JSObject *iterobj, jsval *rval)
     /* Fast path for native iterators */
     if (OBJ_GET_CLASS(cx, iterobj) == &js_IteratorClass) {
         flags = JSVAL_TO_INT(OBJ_GET_SLOT(cx, iterobj, JSSLOT_ITER_FLAGS));
+        if (flags & JSITER_FOROF)
+            return CallForOfNext(cx, iterobj, flags & ((1 << FOROF_SHIFT) - 1),
+                                 rval);
         if (flags & JSITER_ENUMERATE)
             return CallEnumeratorNext(cx, iterobj, flags, rval);
 
@@ -1078,4 +1269,558 @@ js_InitIteratorClasses(JSContext *cx, JSObject *obj)
 
     return JS_InitClass(cx, obj, NULL, &js_StopIterationClass, NULL, 0,
                         NULL, NULL, NULL, NULL);
+}
+
+JSBool
+js_SpreadInit(JSContext *cx, jsval *vp)
+{
+    JSObject *array;
+
+    array = js_NewArrayObject(cx, 0, NULL);
+    if (!array)
+        return JS_FALSE;
+    *vp = OBJECT_TO_JSVAL(array);
+    return JS_TRUE;
+}
+
+JSBool
+js_SpreadPush(JSContext *cx, JSObject *array, jsval v)
+{
+    jsuint length;
+    JSTempValueRooter tvr;
+    JSBool ok;
+
+    JS_PUSH_SINGLE_TEMP_ROOT(cx, v, &tvr);
+    ok = js_GetLengthProperty(cx, array, &length) &&
+         OBJ_DEFINE_PROPERTY(cx, array, INT_TO_JSID((jsint) length), v,
+                             NULL, NULL, JSPROP_ENUMERATE, NULL);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
+}
+
+/* Append the values of the iterable in *vp from index start on. */
+static JSBool
+AppendValues(JSContext *cx, JSObject *array, jsval *vp, uintN start)
+{
+    JSTempValueRooter tvr;
+    jsval v;
+    uintN index;
+    JSBool ok;
+
+    if (!js_ValueToIterator(cx, JSITER_FOROF, vp))
+        return JS_FALSE;
+    for (index = 0; ; index++) {
+        if (!js_CallIteratorNext(cx, JSVAL_TO_OBJECT(*vp), &v))
+            return JS_FALSE;
+        if (v == JSVAL_HOLE)
+            return JS_TRUE;
+        if (index < start)
+            continue;
+        JS_PUSH_SINGLE_TEMP_ROOT(cx, v, &tvr);
+        ok = js_SpreadPush(cx, array, v);
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        if (!ok)
+            return JS_FALSE;
+        if (index >= FOROF_LIMIT) {
+            JS_ReportOutOfMemory(cx);
+            return JS_FALSE;
+        }
+    }
+}
+
+JSBool
+js_SpreadExpand(JSContext *cx, JSObject *array, jsval *vp)
+{
+    return AppendValues(cx, array, vp, 0);
+}
+
+JSBool
+js_SliceFrom(JSContext *cx, jsval *vp, uintN start)
+{
+    JSObject *array;
+    JSTempValueRooter tvr;
+    JSBool ok;
+
+    array = js_NewArrayObject(cx, 0, NULL);
+    if (!array)
+        return JS_FALSE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, array, &tvr);
+    ok = AppendValues(cx, array, vp, start);
+    if (ok)
+        *vp = OBJECT_TO_JSVAL(array);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
+}
+
+/* Is the property name one of the strings in the array exclude? */
+static JSBool
+IsExcluded(JSContext *cx, JSObject *exclude, jsid id, JSBool *foundp)
+{
+    jsuint length, i;
+    jsval v;
+    JSString *str;
+    JSAtom *atom;
+
+    *foundp = JS_FALSE;
+    if (!exclude)
+        return JS_TRUE;
+    if (!js_GetLengthProperty(cx, exclude, &length))
+        return JS_FALSE;
+    for (i = 0; i < length && !*foundp; i++) {
+        if (!OBJ_GET_PROPERTY(cx, exclude, INT_TO_JSID((jsint) i), &v))
+            return JS_FALSE;
+        if (JSVAL_IS_INT(v)) {
+            *foundp = (id == INT_JSVAL_TO_JSID(v));
+            continue;
+        }
+        str = js_ValueToString(cx, v);
+        if (!str)
+            return JS_FALSE;
+        atom = js_AtomizeString(cx, str, 0);
+        if (!atom)
+            return JS_FALSE;
+        *foundp = (id == ATOM_TO_JSID(atom));
+    }
+    return JS_TRUE;
+}
+
+/*
+ * Define on target the own enumerable properties of the value in *vp that are
+ * not named by exclude.  null, undefined and other primitives add nothing.
+ */
+JSBool
+js_CopyProperties(JSContext *cx, JSObject *target, jsval *vp,
+                  JSObject *exclude)
+{
+    JSObject *source;
+    JSIdArray *ida;
+    JSTempValueRooter tvr;
+    JSBool ok, skip;
+    jsval v;
+    jsint i;
+
+    if (JSVAL_IS_PRIMITIVE(*vp))
+        return JS_TRUE;
+    source = JSVAL_TO_OBJECT(*vp);
+    ida = JS_Enumerate(cx, source);
+    if (!ida)
+        return JS_FALSE;
+    ok = JS_TRUE;
+    for (i = 0; ok && i < ida->length; i++) {
+        ok = IsExcluded(cx, exclude, ida->vector[i], &skip);
+        if (!ok || skip)
+            continue;
+        ok = OBJ_GET_PROPERTY(cx, source, ida->vector[i], &v);
+        if (ok) {
+            JS_PUSH_SINGLE_TEMP_ROOT(cx, v, &tvr);
+            ok = OBJ_DEFINE_PROPERTY(cx, target, ida->vector[i], v, NULL, NULL,
+                                     JSPROP_ENUMERATE, NULL);
+            JS_POP_TEMP_ROOT(cx, &tvr);
+        }
+    }
+    JS_DestroyIdArray(cx, ida);
+    return ok;
+}
+
+/* Replace the object in *vp by a copy without the excluded properties. */
+JSBool
+js_ObjectRest(JSContext *cx, jsval *vp, JSObject *exclude)
+{
+    JSObject *target;
+    JSTempValueRooter tvr;
+    JSBool ok;
+
+    target = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!target)
+        return JS_FALSE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, target, &tvr);
+    ok = js_CopyProperties(cx, target, vp, exclude);
+    if (ok)
+        *vp = OBJECT_TO_JSVAL(target);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
+}
+
+/*
+ * Classes.  The constructor is an ordinary function.  Instance fields are
+ * kept on it as [key, initialiser] pairs in a hidden array.
+ */
+#define CLASS_FIELDS_NAME "%fields"
+
+static JSBool
+ClassKeyToId(JSContext *cx, jsval keyv, jsid *idp)
+{
+    JSAtom *atom;
+
+    if (JSVAL_IS_INT(keyv)) {
+        *idp = INT_TO_JSID(JSVAL_TO_INT(keyv));
+        return JS_TRUE;
+    }
+    atom = js_ValueToStringAtom(cx, keyv);
+    if (!atom)
+        return JS_FALSE;
+    *idp = ATOM_TO_JSID(atom);
+    return JS_TRUE;
+}
+
+static JSBool
+ClassPrototypeOf(JSContext *cx, JSObject *ctor, jsval *vp)
+{
+    return OBJ_GET_PROPERTY(cx, ctor,
+                            ATOM_TO_JSID(cx->runtime->atomState
+                                         .classPrototypeAtom),
+                            vp);
+}
+
+/*
+ * *parentp is the value after "extends", or null; it is overwritten, as it is
+ * the stack slot that roots the new prototype.
+ */
+JSBool
+js_ClassSetup(JSContext *cx, jsval *parentp, jsval ctorv, JSBool derived)
+{
+    JSObject *ctor, *parent, *proto, *base;
+    jsval v;
+
+    ctor = JSVAL_TO_OBJECT(ctorv);
+    parent = base = NULL;
+    if (derived && !JSVAL_IS_NULL(*parentp)) {
+        if (!VALUE_IS_FUNCTION(cx, *parentp)) {
+            js_ReportIsNotFunction(cx, parentp, JSV2F_CONSTRUCT);
+            return JS_FALSE;
+        }
+        parent = JSVAL_TO_OBJECT(*parentp);
+    }
+
+    proto = js_NewObject(cx, &js_ObjectClass, NULL, OBJ_GET_PARENT(cx, ctor));
+    if (!proto)
+        return JS_FALSE;
+
+    if (parent) {
+        /* The parent stays reachable as the constructor's __proto__. */
+        if (!js_SetProtoOrParent(cx, ctor, JSSLOT_PROTO, parent))
+            return JS_FALSE;
+        *parentp = OBJECT_TO_JSVAL(proto);
+        if (!ClassPrototypeOf(cx, parent, &v))
+            return JS_FALSE;
+        if (!JSVAL_IS_PRIMITIVE(v))
+            base = JSVAL_TO_OBJECT(v);
+        if (!js_SetProtoOrParent(cx, proto, JSSLOT_PROTO, base))
+            return JS_FALSE;
+    } else {
+        *parentp = OBJECT_TO_JSVAL(proto);
+        if (derived && !js_SetProtoOrParent(cx, proto, JSSLOT_PROTO, NULL))
+            return JS_FALSE;
+
+        /*
+         * A closure inherits from the compiled function object; a class
+         * constructor inherits from Function.prototype.
+         */
+        if (!js_GetClassPrototype(cx, OBJ_GET_PARENT(cx, ctor),
+                                  INT_TO_JSID(JSProto_Function), &base) ||
+            !base ||
+            !js_SetProtoOrParent(cx, ctor, JSSLOT_PROTO, base)) {
+            return JS_FALSE;
+        }
+        base = NULL;
+    }
+
+    return js_SetClassPrototype(cx, ctor, proto,
+                                JSPROP_PERMANENT | JSPROP_READONLY);
+}
+
+/* The field list of ctor itself, or null. */
+static JSBool
+ClassOwnFields(JSContext *cx, JSObject *ctor, JSObject **fieldsp)
+{
+    JSObject *holder;
+    JSProperty *prop;
+    JSAtom *atom;
+    jsval v;
+
+    *fieldsp = NULL;
+    atom = js_Atomize(cx, CLASS_FIELDS_NAME, sizeof CLASS_FIELDS_NAME - 1, 0);
+    if (!atom ||
+        !OBJ_LOOKUP_PROPERTY(cx, ctor, ATOM_TO_JSID(atom), &holder, &prop)) {
+        return JS_FALSE;
+    }
+    if (!prop)
+        return JS_TRUE;
+    OBJ_DROP_PROPERTY(cx, holder, prop);
+    if (holder != ctor)
+        return JS_TRUE;
+    if (!OBJ_GET_PROPERTY(cx, ctor, ATOM_TO_JSID(atom), &v))
+        return JS_FALSE;
+    if (!JSVAL_IS_PRIMITIVE(v))
+        *fieldsp = JSVAL_TO_OBJECT(v);
+    return JS_TRUE;
+}
+
+JSBool
+js_ClassDefineMember(JSContext *cx, jsval ctorv, jsval keyv, jsval value,
+                     uintN kind)
+{
+    JSObject *ctor, *target, *fields, *pair, *funobj;
+    jsval v, vec[2];
+    jsuint length;
+    jsid id;
+
+    ctor = JSVAL_TO_OBJECT(ctorv);
+
+    if (kind & CLASSMEMBER_FIELD) {
+        if (kind & CLASSMEMBER_STATIC) {
+            if (!js_InternalCall(cx, ctor, value, 0, NULL, &v) ||
+                !ClassKeyToId(cx, keyv, &id)) {
+                return JS_FALSE;
+            }
+            return OBJ_DEFINE_PROPERTY(cx, ctor, id, v, NULL, NULL,
+                                       JSPROP_ENUMERATE, NULL);
+        }
+
+        /* A parent's list is visible through __proto__: make our own. */
+        if (!ClassOwnFields(cx, ctor, &fields))
+            return JS_FALSE;
+        if (!fields) {
+            fields = js_NewArrayObject(cx, 0, NULL);
+            if (!fields ||
+                !JS_DefineProperty(cx, ctor, CLASS_FIELDS_NAME,
+                                   OBJECT_TO_JSVAL(fields), NULL, NULL, 0)) {
+                return JS_FALSE;
+            }
+        }
+        vec[0] = keyv;
+        vec[1] = value;
+        pair = js_NewArrayObject(cx, 2, vec);
+        if (!pair || !js_GetLengthProperty(cx, fields, &length))
+            return JS_FALSE;
+        v = OBJECT_TO_JSVAL(pair);
+        return OBJ_SET_PROPERTY(cx, fields, INT_TO_JSID((jsint) length), &v);
+    }
+
+    if (kind & CLASSMEMBER_STATIC) {
+        target = ctor;
+    } else {
+        if (!ClassPrototypeOf(cx, ctor, &v))
+            return JS_FALSE;
+        target = JSVAL_TO_OBJECT(v);
+    }
+    if (!ClassKeyToId(cx, keyv, &id))
+        return JS_FALSE;
+
+    if (kind & (CLASSMEMBER_GETTER | CLASSMEMBER_SETTER)) {
+        funobj = JSVAL_TO_OBJECT(value);
+        return OBJ_DEFINE_PROPERTY(cx, target, id, JSVAL_VOID,
+                                   (kind & CLASSMEMBER_GETTER)
+                                   ? (JSPropertyOp) funobj : NULL,
+                                   (kind & CLASSMEMBER_SETTER)
+                                   ? (JSPropertyOp) funobj : NULL,
+                                   ((kind & CLASSMEMBER_GETTER)
+                                    ? JSPROP_GETTER : JSPROP_SETTER)
+                                   | JSPROP_SHARED,
+                                   NULL);
+    }
+    return OBJ_DEFINE_PROPERTY(cx, target, id, value, NULL, NULL, 0, NULL);
+}
+
+/* Give a new instance the fields that ctor itself declares. */
+static JSBool
+ClassInitFields(JSContext *cx, JSObject *ctor, JSObject *obj)
+{
+    JSObject *fields, *pair;
+    jsval v, key, thunk;
+    jsuint i, length;
+    jsid id;
+
+    if (!ClassOwnFields(cx, ctor, &fields))
+        return JS_FALSE;
+    if (!fields)
+        return JS_TRUE;
+    if (!js_GetLengthProperty(cx, fields, &length))
+        return JS_FALSE;
+    for (i = 0; i < length; i++) {
+        if (!OBJ_GET_PROPERTY(cx, fields, INT_TO_JSID((jsint) i), &v))
+            return JS_FALSE;
+        pair = JSVAL_TO_OBJECT(v);
+        if (!OBJ_GET_PROPERTY(cx, pair, INT_TO_JSID(0), &key) ||
+            !OBJ_GET_PROPERTY(cx, pair, INT_TO_JSID(1), &thunk) ||
+            !js_InternalCall(cx, obj, thunk, 0, NULL, &v)) {
+            return JS_FALSE;
+        }
+        cx->weakRoots.lastInternalResult = v;
+        if (!ClassKeyToId(cx, key, &id) ||
+            !OBJ_DEFINE_PROPERTY(cx, obj, id, v, NULL, NULL,
+                                 JSPROP_ENUMERATE, NULL)) {
+            return JS_FALSE;
+        }
+    }
+    return JS_TRUE;
+}
+
+/* What follows super(...): adopt a native parent's result, then fields. */
+JSBool
+js_ClassSuperInit(JSContext *cx, JSStackFrame *fp, jsval *rvalp)
+{
+    static const char *const errorProps[] = {
+        "message", "fileName", "lineNumber", "stack"
+    };
+    JSObject *thisp, *result;
+    jsval v;
+    uintN i;
+
+    thisp = fp->thisp;
+    if (!JSVAL_IS_PRIMITIVE(*rvalp) && JSVAL_TO_OBJECT(*rvalp) != thisp) {
+        result = JSVAL_TO_OBJECT(*rvalp);
+        if (OBJ_GET_CLASS(cx, result) == &js_ErrorClass) {
+            for (i = 0; i < JS_ARRAY_LENGTH(errorProps); i++) {
+                if (!JS_GetProperty(cx, result, errorProps[i], &v) ||
+                    !JS_DefineProperty(cx, thisp, errorProps[i], v,
+                                       NULL, NULL, 0)) {
+                    return JS_FALSE;
+                }
+            }
+        } else if (OBJ_GET_CLASS(cx, result) == &js_ArrayClass) {
+            jsuint n, length;
+
+            /* Array(...) built the elements on an object of its own. */
+            if (!js_GetLengthProperty(cx, result, &length))
+                return JS_FALSE;
+            for (n = 0; n < length; n++) {
+                JSBool found;
+
+                if (!JS_HasElement(cx, result, (jsint) n, &found))
+                    return JS_FALSE;
+                if (found &&
+                    (!JS_GetElement(cx, result, (jsint) n, &v) ||
+                     !JS_DefineElement(cx, thisp, (jsint) n, v, NULL, NULL,
+                                       JSPROP_ENUMERATE))) {
+                    return JS_FALSE;
+                }
+            }
+            if (!js_NewNumberValue(cx, (jsdouble) length, &v) ||
+                !JS_DefineProperty(cx, thisp, "length", v, NULL, NULL, 0)) {
+                return JS_FALSE;
+            }
+        }
+    }
+    *rvalp = OBJECT_TO_JSVAL(thisp);
+    return ClassInitFields(cx, JSVAL_TO_OBJECT(fp->argv[-2]), thisp);
+}
+
+JSBool
+js_ClassEnter(JSContext *cx, JSStackFrame *fp, uintN flags)
+{
+    JSObject *callee, *proto, *obj;
+    jsval v, parentv, rval;
+
+    callee = JSVAL_TO_OBJECT(fp->argv[-2]);
+
+    if (!(fp->flags & JSFRAME_CONSTRUCTING)) {
+        /* Only super() may call us: this must already be an instance. */
+        if (!ClassPrototypeOf(cx, callee, &v))
+            return JS_FALSE;
+        proto = JSVAL_IS_PRIMITIVE(v) ? NULL : JSVAL_TO_OBJECT(v);
+        obj = fp->thisp;
+        while (obj && (obj = OBJ_GET_PROTO(cx, obj)) != NULL && obj != proto)
+            continue;
+        if (!proto || !obj) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_CLASS_NEEDS_NEW);
+            return JS_FALSE;
+        }
+    }
+
+    if (!(flags & CLASSENTER_DERIVED))
+        return ClassInitFields(cx, callee, fp->thisp);
+
+    if (flags & CLASSENTER_DEFAULT) {
+        /* constructor(...args) { super(...args); } */
+        obj = OBJ_GET_PROTO(cx, callee);
+        parentv = OBJECT_TO_JSVAL(obj);
+        if (!obj || !VALUE_IS_FUNCTION(cx, parentv))
+            return ClassInitFields(cx, callee, fp->thisp);
+        if (!js_InternalInvoke(cx, fp->thisp, parentv, 0, fp->argc, fp->argv,
+                               &rval)) {
+            return JS_FALSE;
+        }
+        cx->weakRoots.lastInternalResult = rval;
+        return js_ClassSuperInit(cx, fp, &rval);
+    }
+    return JS_TRUE;
+}
+
+/*
+ * Find the accessor behind super[key], if there is one.  *getterp and
+ * *setterp receive the script functions of a scripted accessor.
+ */
+static JSBool
+SuperAccessor(JSContext *cx, JSObject *base, jsid id, JSBool *accessorp,
+              jsval *getterp, jsval *setterp)
+{
+    JSObject *holder;
+    JSProperty *prop;
+
+    *accessorp = JS_FALSE;
+    *getterp = *setterp = JSVAL_VOID;
+    if (!OBJ_LOOKUP_PROPERTY(cx, base, id, &holder, &prop))
+        return JS_FALSE;
+    if (!prop)
+        return JS_TRUE;
+    if (OBJ_IS_NATIVE(holder)) {
+        JSScopeProperty *sprop = (JSScopeProperty *) prop;
+
+        if (sprop->attrs & (JSPROP_GETTER | JSPROP_SETTER)) {
+            *accessorp = JS_TRUE;
+            if (sprop->attrs & JSPROP_GETTER)
+                *getterp = OBJECT_TO_JSVAL((JSObject *) sprop->getter);
+            if (sprop->attrs & JSPROP_SETTER)
+                *setterp = OBJECT_TO_JSVAL((JSObject *) sprop->setter);
+        }
+    }
+    OBJ_DROP_PROPERTY(cx, holder, prop);
+    return JS_TRUE;
+}
+
+JSBool
+js_SuperGet(JSContext *cx, JSStackFrame *fp, jsval *basep, jsval keyv)
+{
+    JSObject *base;
+    JSBool accessor;
+    jsval getter, setter;
+    jsid id;
+
+    base = js_ValueToNonNullObject(cx, *basep);
+    if (!base || !ClassKeyToId(cx, keyv, &id) ||
+        !SuperAccessor(cx, base, id, &accessor, &getter, &setter)) {
+        return JS_FALSE;
+    }
+    if (!accessor)
+        return OBJ_GET_PROPERTY(cx, base, id, basep);
+    if (getter == JSVAL_VOID) {
+        *basep = JSVAL_VOID;
+        return JS_TRUE;
+    }
+    return js_InternalCall(cx, fp->thisp, getter, 0, NULL, basep);
+}
+
+JSBool
+js_SuperSet(JSContext *cx, JSStackFrame *fp, jsval basev, jsval keyv,
+            jsval value)
+{
+    JSObject *base;
+    JSBool accessor;
+    jsval getter, setter, v;
+    jsid id;
+
+    base = js_ValueToNonNullObject(cx, basev);
+    if (!base || !ClassKeyToId(cx, keyv, &id) ||
+        !SuperAccessor(cx, base, id, &accessor, &getter, &setter)) {
+        return JS_FALSE;
+    }
+    if (!accessor) {
+        v = value;
+        return OBJ_SET_PROPERTY(cx, fp->thisp, id, &v);
+    }
+    if (setter == JSVAL_VOID)
+        return JS_TRUE;
+    return js_InternalCall(cx, fp->thisp, setter, 1, &value, &v);
 }

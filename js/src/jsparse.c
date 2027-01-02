@@ -110,6 +110,15 @@ static JSParser Variables;
 static JSParser Expr;
 static JSParser AssignExpr;
 static JSParser CondExpr;
+static JSParser CoalesceExpr;
+static JSBool MatchEllipsis(JSContext *cx, JSTokenStream *ts);
+static JSBool AtomIs(JSAtom *atom, const char *name);
+static JSParseNode *ClassExpr(JSContext *cx, JSTokenStream *ts,
+                              JSTreeContext *tc, JSAtom *name);
+static JSParseNode *ClassStmt(JSContext *cx, JSTokenStream *ts,
+                              JSTreeContext *tc);
+static JSParseNode *NewSpreadNode(JSContext *cx, JSTokenStream *ts,
+                                  JSTreeContext *tc, JSParseNode *kid);
 static JSParser OrExpr;
 static JSParser AndExpr;
 static JSParser BitOrExpr;
@@ -841,6 +850,9 @@ js_CompileFunctionBody(JSContext *cx, JSTokenStream *ts, JSFunction *fun)
  */
 typedef struct BindData BindData;
 
+static JSBool BindVarOrConst(JSContext *cx, BindData *data, JSAtom *atom,
+                             JSTreeContext *tc);
+
 typedef JSBool
 (*Binder)(JSContext *cx, BindData *data, JSAtom *atom, JSTreeContext *tc);
 
@@ -1150,6 +1162,63 @@ WrapBodyWithPrologue(JSContext *cx, JSTokenStream *ts, JSParseNode *body,
     return body;
 }
 
+/*
+ * "function f(a, ...r)": r is a local variable, not a formal parameter, so
+ * that length and arguments keep their meaning.
+ */
+static JSBool
+BindRestVar(JSContext *cx, BindData *data, JSFunction *fun, JSAtom *atom,
+            JSTreeContext *tc)
+{
+    data->op = JSOP_DEFVAR;
+    data->binder = BindDestructuringArg;
+    data->u.var.clasp = &js_FunctionClass;
+    data->u.var.getter = js_GetLocalVariable;
+    data->u.var.setter = js_SetLocalVariable;
+    data->u.var.attrs = JSPROP_PERMANENT;
+    return BindDestructuringArg(cx, data, atom, tc);
+}
+
+/* Prepend "var r = <arguments from index n>;" to a function body. */
+static JSParseNode *
+PrependRestVar(JSContext *cx, JSTokenStream *ts, JSParseNode *body,
+               JSAtom *atom, uintN n, JSTreeContext *tc)
+{
+    JSParseNode *var, *name, *value, *item;
+
+    value = NewParseNode(cx, ts, PN_NULLARY, tc);
+    name = NewNameNode(cx, ts, tc, atom);
+    var = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!value || !name || !var)
+        return NULL;
+    value->pn_type = TOK_RESTARGS;
+    value->pn_op = JSOP_RESTARGS;
+    value->pn_dval = (jsdouble) n;
+    name->pn_op = JSOP_SETNAME;
+    name->pn_expr = value;
+    var->pn_type = TOK_VAR;
+    var->pn_op = JSOP_DEFVAR;
+    var->pn_pos = body->pn_pos;
+    PN_INIT_LIST_1(var, name);
+    var->pn_extra = PNX_POPVAR;
+
+    if (body->pn_arity != PN_LIST) {
+        item = NewParseNode(cx, ts, PN_LIST, tc);
+        if (!item)
+            return NULL;
+        item->pn_type = TOK_BODY;
+        item->pn_pos = body->pn_pos;
+        PN_INIT_LIST_1(item, body);
+        body = item;
+    }
+    var->pn_next = body->pn_head;
+    body->pn_head = var;
+    if (body->pn_tail == &body->pn_head)
+        body->pn_tail = &var->pn_next;
+    ++body->pn_count;
+    return body;
+}
+
 static JSParseNode *
 FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             JSBool lambda)
@@ -1165,6 +1234,8 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSFunction *fun;
     JSTreeContext funtc;
     JSParseNode *item, *list = NULL;
+    JSAtom *restAtom = NULL;
+    uintN restIndex = 0;
 
     /* Make a TOK_FUNCTION node. */
 #if JS_HAS_GETTER_SETTER
@@ -1426,6 +1497,20 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 break;
               }
 
+              case TOK_ELLIPSIS:
+                if (js_GetToken(cx, ts) != TOK_NAME ||
+                    js_PeekToken(cx, ts) != TOK_RP) {
+                    js_ReportCompileErrorNumber(cx, ts,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_MISSING_FORMAL);
+                    return NULL;
+                }
+                restAtom = CURRENT_TOKEN(ts).t_atom;
+                restIndex = fun->nargs;
+                if (!BindRestVar(cx, &data, fun, restAtom, &funtc))
+                    return NULL;
+                break;
+
               default:
                 js_ReportCompileErrorNumber(cx, ts,
                                             JSREPORT_TS | JSREPORT_ERROR,
@@ -1455,6 +1540,12 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 
     MUST_MATCH_TOKEN(TOK_RC, JSMSG_CURLY_AFTER_BODY);
     pn->pn_pos.end = CURRENT_TOKEN(ts).pos.end;
+
+    if (restAtom) {
+        body = PrependRestVar(cx, ts, body, restAtom, restIndex, &funtc);
+        if (!body)
+            return NULL;
+    }
 
 #if JS_HAS_DESTRUCTURING
     /*
@@ -1565,6 +1656,8 @@ ArrowUsesThis(JSParseNode *pn)
 
     if (!pn)
         return JS_FALSE;
+    if (pn->pn_type == TOK_SUPERGET || pn->pn_type == TOK_SUPERSET)
+        return JS_TRUE;
     switch (pn->pn_arity) {
       case PN_NULLARY:
         return pn->pn_op == JSOP_THIS;
@@ -1577,6 +1670,8 @@ ArrowUsesThis(JSParseNode *pn)
                ArrowUsesThis(pn->pn_kid2) ||
                ArrowUsesThis(pn->pn_kid3);
       case PN_LIST:
+        if (pn->pn_type == TOK_LP && (pn->pn_extra & PNX_SUPER))
+            return JS_TRUE;
         for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
             if (ArrowUsesThis(pn2))
                 return JS_TRUE;
@@ -1661,6 +1756,8 @@ ArrowParamId(JSParseNode *pn)
 {
     if (pn->pn_type == TOK_ASSIGN && pn->pn_arity == PN_BINARY && pn->pn_right)
         pn = pn->pn_left;
+    else if (pn->pn_type == TOK_SPREAD)
+        pn = pn->pn_kid;
     return (pn->pn_type == TOK_NAME && pn->pn_arity == PN_NAME) ? pn : NULL;
 }
 
@@ -1677,6 +1774,8 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
               JSParseNode *head)
 {
     JSParseNode *pn, *pn2, *pn3, *body, *call, *dot, *thisNode, *guards;
+    JSAtom *restAtom = NULL;
+    uintN restIndex = 0;
     JSFunction *fun;
     JSAtom *objAtom;
     JSStackFrame *fp;
@@ -1747,6 +1846,16 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             JSParseNode *id = ArrowParamId(param);
             JSParseNode *guard;
 
+            if (param->pn_type == TOK_SPREAD) {
+                if (isList && param->pn_next)
+                    goto bad_head;
+                restAtom = id->pn_atom;
+                restIndex = fun->nargs;
+                if (!BindRestVar(cx, &data, fun, restAtom, &funtc))
+                    return NULL;
+                continue;
+            }
+
             if (!BindArg(cx, &data, id->pn_atom, tc))
                 return NULL;
             if (id != param) {
@@ -1787,6 +1896,12 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if (funtc.flags & TCF_FUN_HEAVYWEIGHT) {
         fun->flags |= JSFUN_HEAVYWEIGHT;
         tc->flags |= TCF_FUN_HEAVYWEIGHT;
+    }
+
+    if (restAtom) {
+        body = PrependRestVar(cx, ts, body, restAtom, restIndex, &funtc);
+        if (!body)
+            return NULL;
     }
 
     /* Initialise parameters that have default values before running the body. */
@@ -1843,6 +1958,550 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
                                 JSMSG_SYNTAX_ERROR);
     return NULL;
+}
+
+/*
+ * Classes.
+ *
+ *   class Name extends Parent { ... }
+ *
+ * is parsed into
+ *
+ *   (function ($super$) { var Name = <TOK_CLASS>; return Name; })(Parent)
+ *
+ * where the TOK_CLASS list holds the constructor followed by the members.  The
+ * wrapper function gives methods a closure for the class name and for the
+ * parent, which is what "super" refers to.
+ */
+static JSBool
+AtomIs(JSAtom *atom, const char *name)
+{
+    JSString *str;
+    const jschar *chars;
+    size_t i, length;
+
+    str = ATOM_TO_STRING(atom);
+    chars = JSSTRING_CHARS(str);
+    length = JSSTRING_LENGTH(str);
+    for (i = 0; i < length; i++) {
+        if (!name[i] || chars[i] != (jschar) (unsigned char) name[i])
+            return JS_FALSE;
+    }
+    return !name[length];
+}
+
+static JSAtom *
+SuperAtom(JSContext *cx)
+{
+    return js_Atomize(cx, "$super$", 7, 0);
+}
+
+static JSTokenType
+PeekClassToken(JSContext *cx, JSTokenStream *ts)
+{
+    JSTokenType tt;
+
+    ts->flags |= TSF_KEYWORD_IS_NAME;
+    tt = js_PeekToken(cx, ts);
+    ts->flags &= ~TSF_KEYWORD_IS_NAME;
+    return tt;
+}
+
+/* Make a function object and enter a compile-time frame for it. */
+static JSFunction *
+NewClassFunction(JSContext *cx, JSAtom **objAtomp)
+{
+    JSFunction *fun;
+
+    fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, cx->fp->varobj, NULL);
+    if (!fun)
+        return NULL;
+    *objAtomp = js_AtomizeObject(cx, fun->object, 0);
+    if (!*objAtomp)
+        return NULL;
+    fun->flags |= JSFUN_INTERPRETED;
+    return fun;
+}
+
+static JSParseNode *
+NewClassFunctionNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                     JSAtom *objAtom, JSParseNode *body, JSTreeContext *funtc)
+{
+    JSParseNode *pn;
+
+    pn = NewParseNode(cx, ts, PN_FUNC, tc);
+    if (!pn)
+        return NULL;
+    pn->pn_type = TOK_FUNCTION;
+    pn->pn_op = JSOP_ANONFUNOBJ;
+    pn->pn_funAtom = objAtom;
+    pn->pn_body = body;
+    pn->pn_flags = funtc->flags & (TCF_FUN_FLAGS | TCF_HAS_DEFXMLNS);
+    pn->pn_tryCount = funtc->tryCount;
+    return pn;
+}
+
+static JSParseNode *
+NewStatementList(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                 JSTokenType type)
+{
+    JSParseNode *pn;
+
+    pn = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!pn)
+        return NULL;
+    pn->pn_type = type;
+    pn->pn_op = JSOP_NOP;
+    PN_INIT_LIST(pn);
+    return pn;
+}
+
+/* Put "check how the constructor was called" in front of its body. */
+static JSBool
+PrependClassEnter(JSContext *cx, JSTokenStream *ts, JSParseNode *fn,
+                  uintN flags, JSTreeContext *tc)
+{
+    JSParseNode *item, *body;
+
+    item = NewParseNode(cx, ts, PN_NULLARY, tc);
+    if (!item)
+        return JS_FALSE;
+    item->pn_type = TOK_CLASSENTER;
+    item->pn_op = JSOP_CLASSENTER;
+    item->pn_dval = (jsdouble) flags;
+
+    body = fn->pn_body;
+    if (body->pn_arity != PN_LIST) {
+        JSParseNode *block = NewStatementList(cx, ts, tc, TOK_BODY);
+
+        if (!block)
+            return JS_FALSE;
+        block->pn_pos = body->pn_pos;
+        PN_INIT_LIST_1(block, body);
+        fn->pn_body = body = block;
+    }
+    item->pn_pos.begin = item->pn_pos.end = body->pn_pos.begin;
+    item->pn_next = body->pn_head;
+    body->pn_head = item;
+    if (body->pn_tail == &body->pn_head)
+        body->pn_tail = &item->pn_next;
+    ++body->pn_count;
+    return JS_TRUE;
+}
+
+/* The constructor of a class that does not write one. */
+static JSParseNode *
+DefaultConstructor(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                   JSBool derived)
+{
+    JSFunction *fun;
+    JSAtom *objAtom;
+    JSTreeContext funtc;
+    JSParseNode *body, *pn;
+
+    fun = NewClassFunction(cx, &objAtom);
+    if (!fun)
+        return NULL;
+    TREE_CONTEXT_INIT(&funtc);
+    body = NewStatementList(cx, ts, &funtc, TOK_LC);
+    if (!body)
+        return NULL;
+    pn = NewClassFunctionNode(cx, ts, tc, objAtom, body, &funtc);
+    TREE_CONTEXT_FINISH(&funtc);
+    if (!pn ||
+        !PrependClassEnter(cx, ts, pn,
+                           CLASSENTER_DEFAULT |
+                           (derived ? CLASSENTER_DERIVED : 0), tc)) {
+        return NULL;
+    }
+    return pn;
+}
+
+/*
+ * The initialiser of a field is compiled as "function () { return expr; }" so
+ * that it can run once per instance with the right this.  A field without an
+ * initialiser returns undefined.
+ */
+static JSParseNode *
+FieldThunk(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+           JSBool hasValue)
+{
+    JSFunction *fun;
+    JSAtom *objAtom;
+    JSTreeContext funtc;
+    JSParseNode *body, *pn;
+
+    fun = NewClassFunction(cx, &objAtom);
+    if (!fun)
+        return NULL;
+    TREE_CONTEXT_INIT(&funtc);
+    body = hasValue
+           ? ArrowExpressionBody(cx, ts, fun, &funtc)
+           : NewStatementList(cx, ts, &funtc, TOK_LC);
+    if (!body)
+        return NULL;
+    if (funtc.flags & TCF_FUN_HEAVYWEIGHT) {
+        fun->flags |= JSFUN_HEAVYWEIGHT;
+        tc->flags |= TCF_FUN_HEAVYWEIGHT;
+    }
+    pn = NewClassFunctionNode(cx, ts, tc, objAtom, body, &funtc);
+    TREE_CONTEXT_FINISH(&funtc);
+    return pn;
+}
+
+/* Parse "{ ... }" of a class into list, the constructor first. */
+static JSBool
+ClassBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+          JSParseNode *list, JSBool derived, JSAtom *name)
+{
+    JSTokenType tt, next;
+    JSParseNode *ctor, *key, *value, *member, **ctorSlot;
+    JSAtom *atom, *keyAtom;
+    uintN kind, savedKind;
+    JSBool savedDerived, ok;
+
+    ctor = NULL;
+    ctorSlot = list->pn_tail;
+
+    for (;;) {
+        kind = 0;
+        ts->flags |= TSF_KEYWORD_IS_NAME;
+        tt = js_GetToken(cx, ts);
+        ts->flags &= ~TSF_KEYWORD_IS_NAME;
+        if (tt == TOK_RC)
+            break;
+        if (tt == TOK_SEMI)
+            continue;
+
+        if (tt == TOK_NAME && AtomIs(CURRENT_TOKEN(ts).t_atom, "static")) {
+            next = PeekClassToken(cx, ts);
+            if (next != TOK_LP && next != TOK_ASSIGN && next != TOK_SEMI &&
+                next != TOK_RC) {
+                kind |= CLASSMEMBER_STATIC;
+                ts->flags |= TSF_KEYWORD_IS_NAME;
+                tt = js_GetToken(cx, ts);
+                ts->flags &= ~TSF_KEYWORD_IS_NAME;
+            }
+        }
+        if (tt == TOK_NAME) {
+            atom = CURRENT_TOKEN(ts).t_atom;
+            if (AtomIs(atom, "get") || AtomIs(atom, "set")) {
+                next = PeekClassToken(cx, ts);
+                if (next == TOK_NAME || next == TOK_STRING ||
+                    next == TOK_NUMBER || next == TOK_LB) {
+                    kind |= AtomIs(atom, "get") ? CLASSMEMBER_GETTER
+                                                : CLASSMEMBER_SETTER;
+                    ts->flags |= TSF_KEYWORD_IS_NAME;
+                    tt = js_GetToken(cx, ts);
+                    ts->flags &= ~TSF_KEYWORD_IS_NAME;
+                }
+            }
+        }
+
+        keyAtom = NULL;
+        switch (tt) {
+          case TOK_NAME:
+          case TOK_STRING:
+            keyAtom = CURRENT_TOKEN(ts).t_atom;
+            key = NewParseNode(cx, ts, PN_NULLARY, tc);
+            if (!key)
+                return JS_FALSE;
+            key->pn_type = TOK_STRING;
+            key->pn_op = JSOP_STRING;
+            key->pn_atom = keyAtom;
+            break;
+          case TOK_NUMBER:
+            key = NewParseNode(cx, ts, PN_NULLARY, tc);
+            if (!key)
+                return JS_FALSE;
+            key->pn_op = JSOP_NUMBER;
+            key->pn_dval = CURRENT_TOKEN(ts).t_dval;
+            break;
+          case TOK_LB:
+            key = AssignExpr(cx, ts, tc);
+            if (!key)
+                return JS_FALSE;
+            if (js_GetToken(cx, ts) != TOK_RB) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_BRACKET_IN_INDEX);
+                return JS_FALSE;
+            }
+            break;
+          default:
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_BAD_PROP_ID);
+            return JS_FALSE;
+        }
+
+        next = PeekClassToken(cx, ts);
+        savedKind = ts->classKind;
+        savedDerived = ts->classDerived;
+        ts->classDerived = derived;
+        ts->classKind = (kind & CLASSMEMBER_STATIC) ? CLASSCODE_STATIC
+                                                    : CLASSCODE_METHOD;
+
+        if (next == TOK_LP) {
+            JSBool isCtor = keyAtom && AtomIs(keyAtom, "constructor") &&
+                            !(kind & CLASSMEMBER_STATIC);
+
+            if (isCtor && (ctor || kind)) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return JS_FALSE;
+            }
+            if (isCtor)
+                ts->classKind = CLASSCODE_CTOR;
+
+            /* Fake a 'function' token, as for object method shorthand. */
+            CURRENT_TOKEN(ts).t_op = JSOP_NOP;
+            CURRENT_TOKEN(ts).type = TOK_FUNCTION;
+            value = FunctionExpr(cx, ts, tc);
+            ok = (value != NULL);
+            if (ok) {
+                JSFunction *fun = (JSFunction *)
+                    JS_GetPrivate(cx, ATOM_TO_OBJECT(value->pn_funAtom));
+
+                fun->atom = isCtor ? name : keyAtom;
+            }
+            ts->classKind = savedKind;
+            ts->classDerived = savedDerived;
+            if (!ok)
+                return JS_FALSE;
+
+            if (isCtor) {
+                ctor = value;
+                if (!PrependClassEnter(cx, ts, ctor,
+                                       derived ? CLASSENTER_DERIVED : 0, tc)) {
+                    return JS_FALSE;
+                }
+                continue;
+            }
+        } else {
+            JSBool hasValue;
+
+            if (kind & (CLASSMEMBER_GETTER | CLASSMEMBER_SETTER)) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_PAREN_BEFORE_FORMAL);
+                return JS_FALSE;
+            }
+            kind |= CLASSMEMBER_FIELD;
+            ts->flags |= TSF_KEYWORD_IS_NAME;
+            hasValue = js_MatchToken(cx, ts, TOK_ASSIGN);
+            ts->flags &= ~TSF_KEYWORD_IS_NAME;
+            value = FieldThunk(cx, ts, tc, hasValue);
+            ts->classKind = savedKind;
+            ts->classDerived = savedDerived;
+            if (!value)
+                return JS_FALSE;
+        }
+
+        member = NewStatementList(cx, ts, tc, TOK_CLASSMEMBER);
+        if (!member)
+            return JS_FALSE;
+        member->pn_pos = key->pn_pos;
+        PN_INIT_LIST_1(member, key);
+        PN_APPEND(member, value);
+        member->pn_extra = kind;
+        PN_APPEND(list, member);
+    }
+
+    if (!ctor) {
+        ctor = DefaultConstructor(cx, ts, tc, derived);
+        if (!ctor)
+            return JS_FALSE;
+        ctor->pn_pos = list->pn_pos;
+        ((JSFunction *) JS_GetPrivate(cx, ATOM_TO_OBJECT(ctor->pn_funAtom)))
+            ->atom = name;
+    }
+
+    /* Splice the constructor in front of the members. */
+    ctor->pn_next = *ctorSlot;
+    *ctorSlot = ctor;
+    if (list->pn_tail == ctorSlot)
+        list->pn_tail = &ctor->pn_next;
+    ++list->pn_count;
+    return JS_TRUE;
+}
+
+/*
+ * The "class" token has been consumed and the caller has taken the optional
+ * name, if the next token was one other than "extends".
+ */
+static JSParseNode *
+ClassExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc, JSAtom *name)
+{
+    JSParseNode *parent, *klass, *body, *pn, *call, *var, *nameNode, *ret;
+    JSAtom *objAtom, *superAtom;
+    JSFunction *fun;
+    JSStackFrame *fp, frame;
+    JSStmtInfo stmtInfo;
+    JSTreeContext funtc;
+    BindData data;
+    JSBool ok;
+
+    CHECK_RECURSION();
+
+    parent = NULL;
+    if (PeekClassToken(cx, ts) == TOK_NAME) {
+        (void) js_GetToken(cx, ts);
+        if (!AtomIs(CURRENT_TOKEN(ts).t_atom, "extends")) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_CURLY_BEFORE_BODY);
+            return NULL;
+        }
+        parent = MemberExpr(cx, ts, tc, JS_TRUE);
+        if (!parent)
+            return NULL;
+    }
+    MUST_MATCH_TOKEN(TOK_LC, JSMSG_CURLY_BEFORE_BODY);
+
+    fun = NewClassFunction(cx, &objAtom);
+    superAtom = SuperAtom(cx);
+    if (!fun || !superAtom)
+        return NULL;
+    TREE_CONTEXT_INIT(&funtc);
+
+    data.pn = NULL;
+    data.ts = ts;
+    data.obj = fun->object;
+    data.op = JSOP_NOP;
+    data.binder = BindArg;
+    data.u.arg.fun = fun;
+    if (parent && !BindArg(cx, &data, superAtom, tc))
+        return NULL;
+    if (name && !BindRestVar(cx, &data, fun, name, &funtc))
+        return NULL;
+
+    fp = cx->fp;
+    memset(&frame, 0, sizeof frame);
+    frame.fun = fun;
+    frame.varobj = frame.scopeChain = fun->object;
+    frame.down = fp;
+    frame.flags = fp->flags & JSFRAME_COMPILE_N_GO;
+    cx->fp = &frame;
+
+    js_PushStatement(&funtc, &stmtInfo, STMT_BLOCK, -1);
+    stmtInfo.flags = SIF_BODY_BLOCK;
+    funtc.flags |= TCF_IN_FUNCTION | TCF_RETURN_EXPR;
+
+    ok = JS_FALSE;
+    body = NewStatementList(cx, ts, &funtc, TOK_LC);
+    klass = NewStatementList(cx, ts, &funtc, TOK_CLASS);
+    ret = NewParseNode(cx, ts, PN_UNARY, &funtc);
+    if (!body || !klass || !ret)
+        goto done;
+    if (parent) {
+        nameNode = NewNameNode(cx, ts, &funtc, superAtom);
+        if (!nameNode)
+            goto done;
+        PN_APPEND(klass, nameNode);
+        klass->pn_extra = 1;
+    }
+    if (!ClassBody(cx, ts, &funtc, klass, parent != NULL, name))
+        goto done;
+    klass->pn_pos.end = CURRENT_TOKEN(ts).pos.end;
+
+    ret->pn_type = TOK_RETURN;
+    ret->pn_op = JSOP_RETURN;
+    ret->pn_pos = klass->pn_pos;
+    if (name) {
+        var = NewStatementList(cx, ts, &funtc, TOK_VAR);
+        nameNode = NewNameNode(cx, ts, &funtc, name);
+        if (!var || !nameNode)
+            goto done;
+        var->pn_op = JSOP_DEFVAR;
+        nameNode->pn_op = JSOP_SETNAME;
+        nameNode->pn_expr = klass;
+        PN_INIT_LIST_1(var, nameNode);
+        var->pn_extra = PNX_POPVAR;
+        PN_INIT_LIST_1(body, var);
+        ret->pn_kid = NewNameNode(cx, ts, &funtc, name);
+        if (!ret->pn_kid)
+            goto done;
+        PN_APPEND(body, ret);
+    } else {
+        ret->pn_kid = klass;
+        PN_INIT_LIST_1(body, ret);
+    }
+    body->pn_pos = klass->pn_pos;
+    ok = JS_TRUE;
+
+  done:
+    js_PopStatement(&funtc);
+    cx->fp = fp;
+    if (!ok)
+        return NULL;
+
+    if (funtc.flags & TCF_FUN_HEAVYWEIGHT) {
+        fun->flags |= JSFUN_HEAVYWEIGHT;
+        tc->flags |= TCF_FUN_HEAVYWEIGHT;
+    }
+    pn = NewClassFunctionNode(cx, ts, tc, objAtom, body, &funtc);
+    TREE_CONTEXT_FINISH(&funtc);
+    call = NewStatementList(cx, ts, tc, TOK_LP);
+    if (!pn || !call)
+        return NULL;
+    call->pn_op = JSOP_CALL;
+    PN_INIT_LIST_1(call, pn);
+    if (parent)
+        PN_APPEND(call, parent);
+    call->pn_pos = body->pn_pos;
+    pn->pn_pos = body->pn_pos;
+    return call;
+}
+
+/* "class Name ..." as a statement declares a variable. */
+static JSParseNode *
+ClassStmt(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
+{
+    JSParseNode *var, *nameNode, *value;
+    JSAtom *name;
+    BindData data;
+    JSStackFrame *fp;
+
+    (void) js_GetToken(cx, ts);         /* the name, peeked by the caller */
+    name = CURRENT_TOKEN(ts).t_atom;
+
+    fp = cx->fp;
+    data.pn = NULL;
+    data.ts = ts;
+    data.op = JSOP_DEFVAR;
+    data.binder = BindVarOrConst;
+    data.obj = fp->varobj;
+    data.u.var.fun = fp->fun;
+    data.u.var.clasp = OBJ_GET_CLASS(cx, data.obj);
+    if (data.u.var.fun && data.u.var.clasp == &js_FunctionClass) {
+        data.u.var.getter = js_GetLocalVariable;
+        data.u.var.setter = js_SetLocalVariable;
+    } else if (data.u.var.fun && data.u.var.clasp == &js_CallClass) {
+        data.u.var.getter = js_GetCallVariable;
+        data.u.var.setter = js_SetCallVariable;
+    } else {
+        data.u.var.getter = data.u.var.clasp->getProperty;
+        data.u.var.setter = data.u.var.clasp->setProperty;
+    }
+    data.u.var.attrs = JSPROP_PERMANENT;
+    if (!BindVarOrConst(cx, &data, name, tc))
+        return NULL;
+
+    var = NewStatementList(cx, ts, tc, TOK_VAR);
+    nameNode = NewNameNode(cx, ts, tc, name);
+    if (!var || !nameNode)
+        return NULL;
+    value = ClassExpr(cx, ts, tc, name);
+    if (!value)
+        return NULL;
+    var->pn_op = JSOP_DEFVAR;
+    nameNode->pn_op = JSOP_SETNAME;
+    nameNode->pn_expr = value;
+    nameNode->pn_attrs = data.u.var.attrs;
+    PN_INIT_LIST_1(var, nameNode);
+    var->pn_extra = PNX_POPVAR;
+    var->pn_pos = value->pn_pos;
+    return var;
 }
 
 /*
@@ -2471,7 +3130,8 @@ FindPropertyValue(JSParseNode *pn, JSParseNode *pnid, FindPropValData *data)
     ASSERT_VALID_PROPERTY_KEY(pnid);
     if (pnid->pn_type == TOK_NUMBER) {
         for (pnprop = pn->pn_head; pnprop; pnprop = pnprop->pn_next) {
-            JS_ASSERT(pnprop->pn_type == TOK_COLON);
+            if (pnprop->pn_type != TOK_COLON)
+                continue;
             if (pnprop->pn_op == JSOP_NOP) {
                 pnkey = pnprop->pn_left;
                 ASSERT_VALID_PROPERTY_KEY(pnkey);
@@ -2484,7 +3144,8 @@ FindPropertyValue(JSParseNode *pn, JSParseNode *pnid, FindPropValData *data)
         }
     } else {
         for (pnprop = pn->pn_head; pnprop; pnprop = pnprop->pn_next) {
-            JS_ASSERT(pnprop->pn_type == TOK_COLON);
+            if (pnprop->pn_type != TOK_COLON)
+                continue;
             if (pnprop->pn_op == JSOP_NOP) {
                 pnkey = pnprop->pn_left;
                 ASSERT_VALID_PROPERTY_KEY(pnkey);
@@ -2556,6 +3217,13 @@ CheckDestructuring(JSContext *cx, BindData *data,
 
         while (lhs) {
             pn = lhs, pn2 = rhs;
+            if (pn->pn_type == TOK_SPREAD) {
+                /* "...r" must come last; r is checked like any element. */
+                if (lhs->pn_next)
+                    goto no_var_name;
+                pn = pn->pn_kid;
+                pn2 = NULL;
+            }
             if (!data) {
                 /* Skip parenthesization if not in a variable declaration. */
                 while (pn->pn_type == TOK_RP)
@@ -2595,8 +3263,17 @@ CheckDestructuring(JSContext *cx, BindData *data,
         rhs = NULL;
 
         while (lhs) {
-            JS_ASSERT(lhs->pn_type == TOK_COLON);
-            pn = lhs->pn_right;
+            if (lhs->pn_type == TOK_SPREAD) {
+                if (lhs->pn_next || lhs->pn_kid->pn_type == TOK_RB ||
+                    lhs->pn_kid->pn_type == TOK_RC) {
+                    pn = lhs;
+                    goto no_var_name;
+                }
+                pn = lhs->pn_kid;
+            } else {
+                JS_ASSERT(lhs->pn_type == TOK_COLON);
+                pn = lhs->pn_right;
+            }
             if (!data) {
                 /* Skip parenthesization if not in a variable declaration. */
                 while (pn->pn_type == TOK_RP)
@@ -2949,6 +3626,11 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     }
 #endif
 
+    if (tt == TOK_NAME && AtomIs(CURRENT_TOKEN(ts).t_atom, "class") &&
+        js_PeekToken(cx, ts) == TOK_NAME) {
+        return ClassStmt(cx, ts, tc);
+    }
+
     switch (tt) {
 #if JS_HAS_EXPORT_IMPORT
       case TOK_EXPORT:
@@ -3197,6 +3879,8 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 
       case TOK_FOR:
       {
+        JSBool isOf;
+        JSAtom *ofAtom;
 #if JS_HAS_BLOCK_SCOPE
         JSParseNode *pnlet;
         JSStmtInfo blockInfo;
@@ -3268,6 +3952,21 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                 ts->flags &= ~TSF_OPERAND;
             }
 #endif
+#if JS_HAS_BLOCK_SCOPE
+            /*
+             * "const" in a for-head declares a fresh binding of the loop, not
+             * a function-wide constant: treat it as "let".
+             */
+            if (tt == TOK_VAR) {
+                (void) js_GetToken(cx, ts);
+                if (CURRENT_TOKEN(ts).t_op == JSOP_DEFCONST) {
+                    CURRENT_TOKEN(ts).type = TOK_LET;
+                    CURRENT_TOKEN(ts).t_op = JSOP_NOP;
+                    tt = TOK_LET;
+                }
+                js_UngetToken(ts);
+            }
+#endif
             if (tt == TOK_VAR) {
                 (void) js_GetToken(cx, ts);
                 pn1 = Variables(cx, ts, tc);
@@ -3302,7 +4001,19 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
          * as we've excluded 'in' from being parsed in RelExpr by setting
          * the TCF_IN_FOR_INIT flag in our JSTreeContext.
          */
-        if (pn1 && js_MatchToken(cx, ts, TOK_IN)) {
+        isOf = JS_FALSE;
+        if (pn1 && pn->pn_op == JSOP_FORIN && js_MatchToken(cx, ts, TOK_NAME)) {
+            ofAtom = js_Atomize(cx, "of", 2, 0);
+            if (!ofAtom)
+                return NULL;
+            if (CURRENT_TOKEN(ts).t_atom == ofAtom) {
+                isOf = JS_TRUE;
+                pn->pn_op = JSOP_FOROF;
+            } else {
+                js_UngetToken(ts);
+            }
+        }
+        if (pn1 && (isOf || js_MatchToken(cx, ts, TOK_IN))) {
             stmtInfo.type = STMT_FOR_IN_LOOP;
 
             /* Check that the left side of the 'in' is valid. */
@@ -3383,7 +4094,7 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                     return NULL;
 
                 /* Destructuring for-in requires [key, value] enumeration. */
-                if (pn->pn_op != JSOP_FOREACH)
+                if (pn->pn_op == JSOP_FORIN)
                     pn->pn_op = JSOP_FOREACHKEYVAL;
                 break;
 #endif
@@ -4092,6 +4803,20 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     return pn;
 }
 
+/* Is the next token the contextual keyword "of" of a for-of loop? */
+static JSBool
+PeekOf(JSContext *cx, JSTokenStream *ts)
+{
+    JSAtom *atom;
+
+    if (js_PeekToken(cx, ts) != TOK_NAME)
+        return JS_FALSE;
+    (void) js_GetToken(cx, ts);
+    atom = CURRENT_TOKEN(ts).t_atom;
+    js_UngetToken(ts);
+    return atom == js_Atomize(cx, "of", 2, 0);
+}
+
 static JSParseNode *
 Variables(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 {
@@ -4179,7 +4904,7 @@ Variables(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                 return NULL;
 
             if ((tc->flags & TCF_IN_FOR_INIT) &&
-                js_PeekToken(cx, ts) == TOK_IN) {
+                (js_PeekToken(cx, ts) == TOK_IN || PeekOf(cx, ts))) {
                 if (!CheckDestructuring(cx, &data, pn2, NULL, tc))
                     return NULL;
                 PN_APPEND(pn, pn2);
@@ -4321,6 +5046,22 @@ AssignExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     op = CURRENT_TOKEN(ts).t_op;
     for (pn2 = pn; pn2->pn_type == TOK_RP; pn2 = pn2->pn_kid)
         continue;
+    if (pn2->pn_type == TOK_SUPERGET && op == JSOP_NOP) {
+        JSParseNode *set = NewParseNode(cx, ts, PN_TERNARY, tc);
+
+        if (!set)
+            return NULL;
+        set->pn_type = TOK_SUPERSET;
+        set->pn_op = JSOP_SUPERSET;
+        set->pn_kid1 = pn2->pn_left;
+        set->pn_kid2 = pn2->pn_right;
+        set->pn_kid3 = AssignExpr(cx, ts, tc);
+        if (!set->pn_kid3)
+            return NULL;
+        set->pn_pos.begin = pn2->pn_pos.begin;
+        set->pn_pos.end = set->pn_kid3->pn_pos.end;
+        return set;
+    }
     switch (pn2->pn_type) {
       case TOK_NAME:
         pn2->pn_op = JSOP_SETNAME;
@@ -4372,12 +5113,25 @@ AssignExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 }
 
 static JSParseNode *
+CoalesceExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
+{
+    JSParseNode *pn;
+
+    pn = OrExpr(cx, ts, tc);
+    if (pn && js_MatchToken(cx, ts, TOK_COALESCE)) {
+        pn = NewBinary(cx, TOK_COALESCE, JSOP_COALESCE, pn,
+                       CoalesceExpr(cx, ts, tc), tc);
+    }
+    return pn;
+}
+
+static JSParseNode *
 CondExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 {
     JSParseNode *pn, *pn1, *pn2, *pn3;
     uintN oldflags;
 
-    pn = OrExpr(cx, ts, tc);
+    pn = CoalesceExpr(cx, ts, tc);
     if (pn && js_MatchToken(cx, ts, TOK_HOOK)) {
         pn1 = pn;
         pn = NewParseNode(cx, ts, PN_TERNARY, tc);
@@ -4729,6 +5483,37 @@ UnaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     return pn;
 }
 
+/* If the next token is "...", consume it. */
+static JSBool
+MatchEllipsis(JSContext *cx, JSTokenStream *ts)
+{
+    JSBool matched;
+
+    ts->flags |= TSF_OPERAND;
+    matched = js_MatchToken(cx, ts, TOK_ELLIPSIS);
+    ts->flags &= ~TSF_OPERAND;
+    return matched;
+}
+
+static JSParseNode *
+NewSpreadNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+              JSParseNode *kid)
+{
+    JSParseNode *pn;
+
+    if (!kid)
+        return NULL;
+    pn = NewParseNode(cx, ts, PN_UNARY, tc);
+    if (!pn)
+        return NULL;
+    pn->pn_type = TOK_SPREAD;
+    pn->pn_op = JSOP_NOP;
+    pn->pn_kid = kid;
+    pn->pn_num = 0;
+    pn->pn_pos.begin = kid->pn_pos.begin;
+    return pn;
+}
+
 static JSBool
 ArgumentList(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
              JSParseNode *listNode)
@@ -4740,7 +5525,14 @@ ArgumentList(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     ts->flags &= ~TSF_OPERAND;
     if (!matched) {
         do {
-            JSParseNode *argNode = AssignExpr(cx, ts, tc);
+            JSParseNode *argNode;
+
+            if (MatchEllipsis(cx, ts)) {
+                listNode->pn_extra |= PNX_SPREAD;
+                argNode = NewSpreadNode(cx, ts, tc, AssignExpr(cx, ts, tc));
+            } else {
+                argNode = AssignExpr(cx, ts, tc);
+            }
             if (!argNode)
                 return JS_FALSE;
 #if JS_HAS_GENERATORS
@@ -4769,8 +5561,12 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 {
     JSParseNode *pn, *pn2, *pn3;
     JSTokenType tt;
+    JSBool optional, optElem;
+    JSOp optOp;
+    JSParseNode *superBase = NULL;
 
     CHECK_RECURSION();
+    optional = optElem = JS_FALSE;
 
     /* Check for new expression first. */
     ts->flags |= TSF_OPERAND;
@@ -4800,6 +5596,53 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         if (!pn)
             return NULL;
 
+        if (ts->classKind && tt == TOK_NAME && pn->pn_type == TOK_NAME &&
+            pn->pn_arity == PN_NAME && AtomIs(pn->pn_atom, "super")) {
+            JSAtom *superAtom = SuperAtom(cx);
+
+            tt = js_PeekToken(cx, ts);
+            if (!superAtom || !ts->classDerived ||
+                (tt != TOK_DOT && tt != TOK_LB &&
+                 !(tt == TOK_LP && allowCallSyntax &&
+                   ts->classKind == CLASSCODE_CTOR))) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return NULL;
+            }
+            pn->pn_atom = superAtom;
+            if (tt == TOK_LP) {
+                (void) js_GetToken(cx, ts);
+                pn2 = NewStatementList(cx, ts, tc, TOK_LP);
+                if (!pn2)
+                    return NULL;
+                pn2->pn_op = JSOP_CALL;
+                PN_INIT_LIST_1(pn2, pn);
+                pn2->pn_pos.begin = pn->pn_pos.begin;
+                if (!ArgumentList(cx, ts, tc, pn2))
+                    return NULL;
+                pn2->pn_extra |= PNX_SUPER | PNX_SUPERCTOR;
+                pn2->pn_pos.end = CURRENT_TOKEN(ts).pos.end;
+                pn = pn2;
+            } else {
+                /* super.x reads the parent, or its prototype. */
+                if (ts->classKind != CLASSCODE_STATIC) {
+                    pn2 = NewParseNode(cx, ts, PN_NAME, tc);
+                    if (!pn2)
+                        return NULL;
+                    pn2->pn_type = TOK_DOT;
+                    pn2->pn_op = JSOP_GETPROP;
+                    pn2->pn_expr = pn;
+                    pn2->pn_atom = cx->runtime->atomState.classPrototypeAtom;
+                    pn2->pn_slot = -1;
+                    pn2->pn_attrs = 0;
+                    pn2->pn_pos = pn->pn_pos;
+                    pn = pn2;
+                }
+                superBase = pn;
+            }
+        }
+
         if (pn->pn_type == TOK_ANYNAME ||
             pn->pn_type == TOK_AT ||
             pn->pn_type == TOK_DBLCOLON) {
@@ -4819,6 +5662,58 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     }
 
     while ((tt = js_GetToken(cx, ts)) > TOK_EOF) {
+        optElem = JS_FALSE;
+        if (tt == TOK_OPTDOT) {
+            /* "?." not allowed in the constructor part of "new". */
+            if (!allowCallSyntax) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return NULL;
+            }
+            ts->flags |= TSF_KEYWORD_IS_NAME;
+            tt = js_GetToken(cx, ts);
+            ts->flags &= ~TSF_KEYWORD_IS_NAME;
+            if (tt == TOK_LP) {
+                optOp = JSOP_OPTCALL;
+            } else if (tt == TOK_LB) {
+                optOp = JSOP_OPTELEM;
+                optElem = JS_TRUE;
+            } else if (tt == TOK_NAME) {
+                optOp = JSOP_OPTPROP;
+            } else {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_NAME_AFTER_DOT);
+                return NULL;
+            }
+            pn2 = NewParseNode(cx, ts, PN_UNARY, tc);
+            if (!pn2)
+                return NULL;
+            pn2->pn_type = TOK_OPTCHECK;
+            pn2->pn_op = optOp;
+            pn2->pn_kid = pn;
+            pn2->pn_num = -1;
+            pn2->pn_pos.begin = pn->pn_pos.begin;
+            pn = pn2;
+            optional = JS_TRUE;
+
+            if (tt == TOK_NAME) {
+                pn2 = NewParseNode(cx, ts, PN_NAME, tc);
+                if (!pn2)
+                    return NULL;
+                pn2->pn_type = TOK_DOT;
+                pn2->pn_op = JSOP_GETPROP;
+                pn2->pn_slot = -1;
+                pn2->pn_attrs = 0;
+                pn2->pn_expr = pn;
+                pn2->pn_atom = CURRENT_TOKEN(ts).t_atom;
+                pn2->pn_pos.begin = pn->pn_pos.begin;
+                pn2->pn_pos.end = CURRENT_TOKEN(ts).pos.end;
+                pn = pn2;
+                continue;
+            }
+        }
         if (tt == TOK_DOT) {
             pn2 = NewParseNode(cx, ts, PN_NAME, tc);
             if (!pn2)
@@ -4918,7 +5813,7 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             pn2->pn_pos.end = CURRENT_TOKEN(ts).pos.end;
 
             /* Optimize o['p'] to o.p by rewriting pn2. */
-            if (pn3->pn_type == TOK_STRING) {
+            if (pn3->pn_type == TOK_STRING && !optElem) {
                 pn2->pn_type = TOK_DOT;
                 pn2->pn_op = JSOP_GETPROP;
                 pn2->pn_arity = PN_NAME;
@@ -4947,6 +5842,11 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 
             if (!ArgumentList(cx, ts, tc, pn2))
                 return NULL;
+            if (superBase &&
+                ((pn->pn_type == TOK_DOT && pn->pn_expr == superBase) ||
+                 (pn->pn_type == TOK_LB && pn->pn_left == superBase))) {
+                pn2->pn_extra |= PNX_SUPER;
+            }
             if (pn2->pn_count > ARGC_LIMIT) {
                 JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
                                      JSMSG_TOO_MANY_FUN_ARGS);
@@ -4955,13 +5855,53 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             pn2->pn_pos.end = CURRENT_TOKEN(ts).pos.end;
         } else {
             js_UngetToken(ts);
-            return pn;
+            break;
         }
 
         pn = pn2;
+
+        /*
+         * super.x that is not called reads or writes with the current this,
+         * which an ordinary property access on the parent would not do.
+         */
+        if (superBase &&
+            ((pn->pn_type == TOK_DOT && pn->pn_expr == superBase) ||
+             (pn->pn_type == TOK_LB && pn->pn_left == superBase)) &&
+            js_PeekToken(cx, ts) != TOK_LP) {
+            if (pn->pn_type == TOK_DOT) {
+                pn3 = NewParseNode(cx, ts, PN_NULLARY, tc);
+                if (!pn3)
+                    return NULL;
+                pn3->pn_type = TOK_STRING;
+                pn3->pn_op = JSOP_STRING;
+                pn3->pn_atom = pn->pn_atom;
+            } else {
+                pn3 = pn->pn_right;
+            }
+            pn2 = NewParseNode(cx, ts, PN_BINARY, tc);
+            if (!pn2)
+                return NULL;
+            pn2->pn_type = TOK_SUPERGET;
+            pn2->pn_op = JSOP_SUPERGET;
+            pn2->pn_left = superBase;
+            pn2->pn_right = pn3;
+            pn2->pn_pos = pn->pn_pos;
+            pn = pn2;
+        }
     }
     if (tt == TOK_ERROR)
         return NULL;
+    if (optional) {
+        pn2 = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!pn2)
+            return NULL;
+        pn2->pn_type = TOK_OPTEND;
+        pn2->pn_op = JSOP_NOP;
+        pn2->pn_kid = pn;
+        pn2->pn_num = 0;
+        pn2->pn_pos = pn->pn_pos;
+        pn = pn2;
+    }
     return pn;
 }
 
@@ -5680,6 +6620,24 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     }
 #endif
 
+    if (tt == TOK_NAME && !afterDot &&
+        AtomIs(CURRENT_TOKEN(ts).t_atom, "class")) {
+        JSTokenType next = PeekClassToken(cx, ts);
+
+        if (next == TOK_NAME || next == TOK_LC) {
+            JSAtom *name = NULL;
+
+            if (next == TOK_NAME) {
+                (void) js_GetToken(cx, ts);
+                if (AtomIs(CURRENT_TOKEN(ts).t_atom, "extends"))
+                    js_UngetToken(ts);
+                else
+                    name = CURRENT_TOKEN(ts).t_atom;
+            }
+            return ClassExpr(cx, ts, tc, name);
+        }
+    }
+
     switch (tt) {
       case TOK_FUNCTION:
 #if JS_HAS_XML_SUPPORT
@@ -5744,6 +6702,10 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                     /* So CURRENT_TOKEN gets TOK_COMMA and not TOK_LB. */
                     js_MatchToken(cx, ts, TOK_COMMA);
                     pn2 = NewParseNode(cx, ts, PN_NULLARY, tc);
+                } else if (tt == TOK_ELLIPSIS) {
+                    (void) MatchEllipsis(cx, ts);
+                    pn->pn_extra |= PNX_SPREAD;
+                    pn2 = NewSpreadNode(cx, ts, tc, AssignExpr(cx, ts, tc));
                 } else {
                     pn2 = AssignExpr(cx, ts, tc);
                 }
@@ -5967,6 +6929,22 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         break;
 #endif
 
+      case TOK_ELLIPSIS:
+        /* Only a rest parameter of an arrow function can start like this. */
+        if (js_GetToken(cx, ts) != TOK_NAME)
+            goto bad_ellipsis;
+        pn2 = NewNameNode(cx, ts, tc, CURRENT_TOKEN(ts).t_atom);
+        if (!pn2)
+            return NULL;
+        if (js_PeekToken(cx, ts) != TOK_RP)
+            goto bad_ellipsis;
+        return NewSpreadNode(cx, ts, tc, pn2);
+
+      bad_ellipsis:
+        js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                    JSMSG_SYNTAX_ERROR);
+        return NULL;
+
       case TOK_LC:
       {
         JSBool afterComma;
@@ -5992,6 +6970,10 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             tt = js_GetToken(cx, ts);
             ts->flags &= ~TSF_KEYWORD_IS_NAME;
             switch (tt) {
+              case TOK_ELLIPSIS:
+                pn->pn_extra |= PNX_SPREAD;
+                pn2 = NewSpreadNode(cx, ts, tc, AssignExpr(cx, ts, tc));
+                goto skip;
               case TOK_NUMBER:
                 pn3 = NewParseNode(cx, ts, PN_NULLARY, tc);
                 if (pn3)
@@ -6105,9 +7087,7 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             }
             op = CURRENT_TOKEN(ts).t_op;
             pn2 = NewBinary(cx, TOK_COLON, op, pn3, AssignExpr(cx, ts, tc), tc);
-#if JS_HAS_GETTER_SETTER
           skip:
-#endif
             if (!pn2)
                 return NULL;
             PN_APPEND(pn, pn2);

@@ -343,6 +343,23 @@ struct JSParseNode {
 #define pn_atom2        pn_u.apair.atom2
 
 /* PN_LIST pn_extra flags. */
+#define PNX_SUPER       0x200           /* call passes the current this */
+#define PNX_SUPERCTOR   0x400           /* call is super(...) */
+/* JSTokenStream.classKind */
+#define CLASSCODE_METHOD    1
+#define CLASSCODE_STATIC    2
+#define CLASSCODE_CTOR      3
+
+/* Immediate operand of JSOP_DEFMEMBER. */
+#define CLASSMEMBER_STATIC  1
+#define CLASSMEMBER_GETTER  2
+#define CLASSMEMBER_SETTER  4
+#define CLASSMEMBER_FIELD   8
+
+/* Immediate operand of JSOP_CLASSENTER. */
+#define CLASSENTER_DERIVED  1
+#define CLASSENTER_DEFAULT  2
+
 #define PNX_STRCAT      0x01            /* TOK_PLUS list has string term */
 #define PNX_CANTFOLD    0x02            /* TOK_PLUS list has unfoldable term */
 #define PNX_POPVAR      0x04            /* TOK_VAR last result needs popping */
@@ -352,6 +369,7 @@ struct JSParseNode {
 #define PNX_XMLROOT     0x20            /* top-most node in XML literal tree */
 #define PNX_GROUPINIT   0x40            /* var [a, b] = [c, d]; unit list */
 #define PNX_NEEDBRACES  0x80            /* braces necessary due to closure */
+#define PNX_SPREAD      0x100           /* literal or arguments contain ... */
 
 /*
  * Move pn2 into pn, preserving pn->pn_pos and pn->pn_offset and handing off

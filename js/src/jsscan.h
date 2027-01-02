@@ -142,6 +142,18 @@ typedef enum JSTokenType {
     TOK_TEMPLATE_MIDDLE = 86,           /* template literal }...${ */
     TOK_TEMPLATE_TAIL = 87,             /* template literal }...` */
     TOK_ARROW = 88,                     /* => arrow function token */
+    TOK_COALESCE,                       /* ?? */
+    TOK_OPTDOT,                         /* ?. */
+    TOK_OPTCHECK,                       /* parse node: short-circuit point */
+    TOK_OPTEND,                         /* parse node: end of optional chain */
+    TOK_ELLIPSIS,                       /* ... */
+    TOK_SPREAD,                         /* parse node: ...expr */
+    TOK_RESTARGS,                       /* parse node: rest parameter value */
+    TOK_CLASS,                          /* parse node: class body */
+    TOK_CLASSMEMBER,                    /* parse node: method or field */
+    TOK_CLASSENTER,                     /* parse node: constructor prologue */
+    TOK_SUPERGET,                       /* parse node: super.x */
+    TOK_SUPERSET,                       /* parse node: super.x = v */
     TOK_RESERVED,                       /* reserved keywords */
     TOK_LIMIT                           /* domain size */
 } JSTokenType;
@@ -254,6 +266,9 @@ struct JSTokenStream {
     void                *listenerTSData;/* listener data for this TokenStream */
     jschar              *saveEOL;       /* save next end of line in userbuf, to
                                            optimize for very long lines */
+    uintN               classKind;      /* 0 outside class, else one of the
+                                           CLASSCODE_* values */
+    JSBool              classDerived;   /* the class has "extends" */
     uintN               templateTop;    /* number of active template levels */
     uintN               templateStack[NESTED_TEMPLATE_LIMIT];
                                         /* brace depth of each `${ ... }` */

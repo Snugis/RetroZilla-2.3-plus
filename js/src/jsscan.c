@@ -1678,12 +1678,26 @@ retry:
       case '(':  tt = TOK_LP; break;
       case ')':  tt = TOK_RP; break;
       case ',':  tt = TOK_COMMA; break;
-      case '?':  tt = TOK_HOOK; break;
+      case '?':
+        if (MatchChar(ts, '?')) {
+            tt = TOK_COALESCE;
+            break;
+        }
+        tt = TOK_HOOK;
+        if (MatchChar(ts, '.')) {
+            /* "a?.5:0" is a conditional expression, not optional chaining. */
+            c = PeekChar(ts);
+            if (JS7_ISDEC(c))
+                UngetChar(ts, '.');
+            else
+                tt = TOK_OPTDOT;
+        }
+        break;
 
       case '.':
 #if JS_HAS_XML_SUPPORT
         if (MatchChar(ts, c))
-            tt = TOK_DBLDOT;
+            tt = MatchChar(ts, c) ? TOK_ELLIPSIS : TOK_DBLDOT;
         else
 #endif
             tt = TOK_DOT;

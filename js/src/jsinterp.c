@@ -2048,6 +2048,55 @@ InternNonIntElementId(JSContext *cx, jsval idval, jsid *idp)
 # undef JS_THREADED_INTERP
 #endif
 
+/*
+ * Call or construct with the elements of the array args, which the caller
+ * keeps rooted, as actual arguments.
+ */
+static JSBool
+SpreadInvoke(JSContext *cx, jsval fval, jsval thisv, JSObject *args,
+             JSBool construct, jsval *rval)
+{
+    JSStackFrame *fp;
+    jsval *oldsp, *vp;
+    void *mark;
+    jsuint argc, i;
+    JSBool ok;
+
+    if (!js_GetLengthProperty(cx, args, &argc))
+        return JS_FALSE;
+    if (argc >= JS_BIT(16)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_TOO_MANY_FUN_ARGS);
+        return JS_FALSE;
+    }
+
+    fp = cx->fp;
+    oldsp = fp->sp;
+    vp = js_AllocStack(cx, 2 + argc, &mark);
+    if (!vp)
+        return JS_FALSE;
+    vp[0] = fval;
+    vp[1] = thisv;
+    for (i = 0; i < argc; i++)
+        vp[2 + i] = JSVAL_VOID;
+    fp->sp = vp + 2 + argc;
+    ok = JS_TRUE;
+    for (i = 0; ok && i < argc; i++)
+        ok = OBJ_GET_PROPERTY(cx, args, INT_TO_JSID((jsint) i), &vp[2 + i]);
+    if (ok) {
+        ok = construct
+             ? js_InvokeConstructor(cx, vp, argc)
+             : js_Invoke(cx, argc, JSINVOKE_INTERNAL);
+    }
+    if (ok) {
+        *rval = vp[0];
+        cx->weakRoots.lastInternalResult = *rval;
+    }
+    fp->sp = oldsp;
+    js_FreeStack(cx, mark);
+    return ok;
+}
+
 JSBool
 js_Interpret(JSContext *cx, jsbytecode *pc, jsval *result)
 {
@@ -2539,6 +2588,176 @@ interrupt:
             }
           END_CASE(JSOP_OR)
 
+          BEGIN_CASE(JSOP_SPREADINIT)
+            PUSH_OPND(JSVAL_NULL);
+            SAVE_SP_AND_PC(fp);
+            ok = js_SpreadInit(cx, &sp[-1]);
+            if (!ok)
+                goto out;
+          END_CASE(JSOP_SPREADINIT)
+
+          BEGIN_CASE(JSOP_SPREADPUSH)
+            SAVE_SP_AND_PC(fp);
+            ok = js_SpreadPush(cx, JSVAL_TO_OBJECT(sp[-2]), sp[-1]);
+            if (!ok)
+                goto out;
+            sp--;
+          END_CASE(JSOP_SPREADPUSH)
+
+          BEGIN_CASE(JSOP_SPREADEXPAND)
+            SAVE_SP_AND_PC(fp);
+            ok = js_SpreadExpand(cx, JSVAL_TO_OBJECT(sp[-2]), &sp[-1]);
+            if (!ok)
+                goto out;
+            sp--;
+          END_CASE(JSOP_SPREADEXPAND)
+
+          BEGIN_CASE(JSOP_SPREADARRAY)
+          END_CASE(JSOP_SPREADARRAY)
+
+          BEGIN_CASE(JSOP_SPREADCALL)
+          BEGIN_CASE(JSOP_SPREADNEW)
+            SAVE_SP_AND_PC(fp);
+            ok = SpreadInvoke(cx, sp[-3], sp[-2], JSVAL_TO_OBJECT(sp[-1]),
+                              op == JSOP_SPREADNEW, &rval);
+            if (!ok)
+                goto out;
+            sp -= 2;
+            STORE_OPND(-1, rval);
+            LOAD_BRANCH_CALLBACK(cx);
+            LOAD_INTERRUPT_HANDLER(rt);
+            if (!JSVAL_IS_PRIMITIVE(rval))
+                obj = JSVAL_TO_OBJECT(rval);
+          END_CASE(JSOP_SPREADCALL)
+
+          BEGIN_CASE(JSOP_OBJSPREAD)
+            SAVE_SP_AND_PC(fp);
+            ok = js_CopyProperties(cx, JSVAL_TO_OBJECT(sp[-2]), &sp[-1], NULL);
+            if (!ok)
+                goto out;
+            sp--;
+          END_CASE(JSOP_OBJSPREAD)
+
+          BEGIN_CASE(JSOP_OBJREST)
+            SAVE_SP_AND_PC(fp);
+            ok = js_ObjectRest(cx, &sp[-2], JSVAL_TO_OBJECT(sp[-1]));
+            if (!ok)
+                goto out;
+            sp--;
+          END_CASE(JSOP_OBJREST)
+
+          BEGIN_CASE(JSOP_SUPERGET)
+            SAVE_SP_AND_PC(fp);
+            ok = js_SuperGet(cx, fp, &sp[-2], sp[-1]);
+            if (!ok)
+                goto out;
+            sp--;
+          END_CASE(JSOP_SUPERGET)
+
+          BEGIN_CASE(JSOP_SUPERSET)
+            SAVE_SP_AND_PC(fp);
+            ok = js_SuperSet(cx, fp, sp[-3], sp[-2], sp[-1]);
+            if (!ok)
+                goto out;
+            sp[-3] = sp[-1];
+            sp -= 2;
+          END_CASE(JSOP_SUPERSET)
+
+          BEGIN_CASE(JSOP_CLASS)
+            SAVE_SP_AND_PC(fp);
+            ok = js_ClassSetup(cx, &sp[-2], sp[-1], GET_UINT16(pc) != 0);
+            if (!ok)
+                goto out;
+            sp[-2] = sp[-1];
+            sp--;
+          END_CASE(JSOP_CLASS)
+
+          BEGIN_CASE(JSOP_DEFMEMBER)
+            SAVE_SP_AND_PC(fp);
+            ok = js_ClassDefineMember(cx, sp[-3], sp[-2], sp[-1],
+                                      GET_UINT16(pc));
+            if (!ok)
+                goto out;
+            sp -= 2;
+          END_CASE(JSOP_DEFMEMBER)
+
+          BEGIN_CASE(JSOP_CLASSENTER)
+            SAVE_SP_AND_PC(fp);
+            ok = js_ClassEnter(cx, fp, GET_UINT16(pc));
+            if (!ok)
+                goto out;
+          END_CASE(JSOP_CLASSENTER)
+
+          BEGIN_CASE(JSOP_SUPERINIT)
+            SAVE_SP_AND_PC(fp);
+            ok = js_ClassSuperInit(cx, fp, &sp[-1]);
+            if (!ok)
+                goto out;
+          END_CASE(JSOP_SUPERINIT)
+
+          BEGIN_CASE(JSOP_RESTARGS)
+            i = (jsint) GET_UINT16(pc);
+            PUSH_OPND(JSVAL_NULL);
+            SAVE_SP_AND_PC(fp);
+            obj2 = js_NewArrayObject(cx,
+                                     (fp->argc > (uintN) i)
+                                     ? fp->argc - (uintN) i
+                                     : 0,
+                                     fp->argv + i);
+            if (!obj2) {
+                ok = JS_FALSE;
+                goto out;
+            }
+            STORE_OPND(-1, OBJECT_TO_JSVAL(obj2));
+          END_CASE(JSOP_RESTARGS)
+
+          BEGIN_CASE(JSOP_SLICEFROM)
+            SAVE_SP_AND_PC(fp);
+            ok = js_SliceFrom(cx, &sp[-1], GET_UINT16(pc));
+            if (!ok)
+                goto out;
+          END_CASE(JSOP_SLICEFROM)
+
+          BEGIN_CASE(JSOP_COALESCE)
+            rval = FETCH_OPND(-1);
+            if (!JSVAL_IS_NULL(rval) && !JSVAL_IS_VOID(rval)) {
+                len = GET_JUMP_OFFSET(pc);
+                DO_NEXT_OP(len);
+            }
+            sp--;
+          END_CASE(JSOP_COALESCE)
+
+          BEGIN_CASE(JSOP_COALESCEX)
+            rval = FETCH_OPND(-1);
+            if (!JSVAL_IS_NULL(rval) && !JSVAL_IS_VOID(rval)) {
+                len = GET_JUMPX_OFFSET(pc);
+                DO_NEXT_OP(len);
+            }
+            sp--;
+          END_CASE(JSOP_COALESCEX)
+
+          BEGIN_CASE(JSOP_OPTPROP)
+          BEGIN_CASE(JSOP_OPTELEM)
+          BEGIN_CASE(JSOP_OPTCALL)
+            rval = FETCH_OPND(-1);
+            if (JSVAL_IS_NULL(rval) || JSVAL_IS_VOID(rval)) {
+                STORE_OPND(-1, JSVAL_VOID);
+                len = GET_JUMP_OFFSET(pc);
+                DO_NEXT_OP(len);
+            }
+          END_CASE(JSOP_OPTCALL)
+
+          BEGIN_CASE(JSOP_OPTPROPX)
+          BEGIN_CASE(JSOP_OPTELEMX)
+          BEGIN_CASE(JSOP_OPTCALLX)
+            rval = FETCH_OPND(-1);
+            if (JSVAL_IS_NULL(rval) || JSVAL_IS_VOID(rval)) {
+                STORE_OPND(-1, JSVAL_VOID);
+                len = GET_JUMPX_OFFSET(pc);
+                DO_NEXT_OP(len);
+            }
+          END_CASE(JSOP_OPTCALLX)
+
           BEGIN_CASE(JSOP_AND)
             POP_BOOLEAN(cx, rval, cond);
             if (cond == JS_FALSE) {
@@ -2635,6 +2854,10 @@ interrupt:
             if (prop)
                 OBJ_DROP_PROPERTY(cx, obj2, prop);
           END_CASE(JSOP_IN)
+
+          BEGIN_CASE(JSOP_FOROF)
+            flags = JSITER_FOROF;
+            goto value_to_iter;
 
           BEGIN_CASE(JSOP_FOREACH)
             flags = JSITER_ENUMERATE | JSITER_FOREACH;

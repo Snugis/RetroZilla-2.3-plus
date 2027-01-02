@@ -308,3 +308,5 @@ MSG_DEF(JSMSG_OBJECT_BAD_DESCRIPTOR,   225, 0, JSEXN_TYPEERR, "Property descript
 MSG_DEF(JSMSG_OBJECT_BAD_PROTO,        226, 0, JSEXN_TYPEERR, "Object prototype may only be an Object or null")
 MSG_DEF(JSMSG_INVALID_DATE_TO_ISO,     227, 0, JSEXN_RANGEERR, "Invalid Date")
 MSG_DEF(JSMSG_TEMPLATE_TOO_DEEP,       228, 0, JSEXN_SYNTAXERR, "template literal nested too deeply")
+MSG_DEF(JSMSG_NOT_ITERABLE,            229, 0, JSEXN_TYPEERR, "value is not iterable")
+MSG_DEF(JSMSG_CLASS_NEEDS_NEW,         230, 0, JSEXN_TYPEERR, "class constructors cannot be invoked without 'new'")

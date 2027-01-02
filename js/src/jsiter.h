@@ -47,6 +47,7 @@
 
 #define JSITER_ENUMERATE  0x1   /* for-in compatible hidden default iterator */
 #define JSITER_FOREACH    0x2   /* return [key, value] pair rather than key */
+#define JSITER_FOROF      0x8   /* for-of: iterate over values */
 #define JSITER_KEYVALUE   0x4   /* destructuring for-in wants [key, value] */
 
 extern void
@@ -111,4 +112,46 @@ extern JSClass          js_StopIterationClass;
 extern JSObject *
 js_InitIteratorClasses(JSContext *cx, JSObject *obj);
 
-#endif /* jsiter_h___ */
+/* Helpers of the spread and rest bytecodes.  vp arguments are rooted. */
+extern JSBool
+js_SpreadInit(JSContext *cx, jsval *vp);
+
+extern JSBool
+js_SpreadPush(JSContext *cx, JSObject *array, jsval v);
+
+extern JSBool
+js_SpreadExpand(JSContext *cx, JSObject *array, jsval *vp);
+
+extern JSBool
+js_SliceFrom(JSContext *cx, jsval *vp, uintN start);
+
+extern JSBool
+js_CopyProperties(JSContext *cx, JSObject *target, jsval *vp,
+                  JSObject *exclude);
+
+extern JSBool
+js_ObjectRest(JSContext *cx, jsval *vp, JSObject *exclude);
+
+#endif /* jsiter_h___ *//* Runtime of "class". */
+extern JSBool
+js_ClassSetup(JSContext *cx, jsval *parentp, jsval ctorv, JSBool derived);
+
+extern JSBool
+js_ClassDefineMember(JSContext *cx, jsval ctorv, jsval keyv, jsval value,
+                     uintN kind);
+
+/* super.x and super.x = v; *basep receives the value read. */
+extern JSBool
+js_SuperGet(JSContext *cx, JSStackFrame *fp, jsval *basep, jsval keyv);
+
+extern JSBool
+js_SuperSet(JSContext *cx, JSStackFrame *fp, jsval base, jsval keyv,
+            jsval value);
+
+extern JSBool
+js_ClassEnter(JSContext *cx, JSStackFrame *fp, uintN flags);
+
+extern JSBool
+js_ClassSuperInit(JSContext *cx, JSStackFrame *fp, jsval *rvalp);
+
+

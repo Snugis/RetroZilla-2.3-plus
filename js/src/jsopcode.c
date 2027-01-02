@@ -1362,6 +1362,26 @@ DecompileDestructuring(SprintStack *ss, jsbytecode *pc, jsbytecode *endpc)
             atomIndex = GET_LITERAL_INDEX(pc);
             goto do_getatom;
 
+          case JSOP_SLICEFROM:
+            i = (jsint) GET_UINT16(pc);
+            while (++lasti < i) {
+                if (SprintPut(&ss->sprinter, ", ", 2) < 0)
+                    return NULL;
+            }
+            if (SprintPut(&ss->sprinter, "...", 3) < 0)
+                return NULL;
+            break;
+
+          case JSOP_SPREADINIT:
+            /* Object rest: skip the names of the properties before it. */
+            *OFF2STR(&ss->sprinter, head) = '{';
+            while (*pc != JSOP_OBJREST && pc < endpc)
+                pc += js_CodeSpec[*pc].length;
+            oplen = js_CodeSpec[JSOP_OBJREST].length;
+            if (SprintPut(&ss->sprinter, "...", 3) < 0)
+                return NULL;
+            break;
+
           case JSOP_GETPROP:
             *OFF2STR(&ss->sprinter, head) = '{';
             atom = GET_ATOM(cx, jp->script, pc);
@@ -1503,6 +1523,7 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
     JSFunction *fun;
     JSString *str;
     JSBool ok;
+    JSBool forof, thisArg;
 #if JS_HAS_XML_SUPPORT
     JSBool foreach, inXML, quoteAttr;
 #else
@@ -1587,6 +1608,8 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
 #if JS_HAS_XML_SUPPORT
     foreach = inXML = quoteAttr = JS_FALSE;
 #endif
+    forof = JS_FALSE;
+    thisArg = JS_FALSE;
 
     while (nb < 0 || pc < endpc) {
         /*
@@ -2711,6 +2734,153 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
                 JS_free(cx, (char *)lval);
                 break;
 
+              case JSOP_SPREADINIT:
+                todo = Sprint(&ss->sprinter, "");
+                break;
+
+              case JSOP_SPREADPUSH:
+              case JSOP_SPREADEXPAND:
+                rval = POP_STR();
+                lval = PopStr(ss, JSOP_NOP);
+                xval = JS_smprintf("%s%s%s%s", lval, *lval ? ", " : "",
+                                   (saveop == JSOP_SPREADEXPAND) ? "..." : "",
+                                   rval);
+                if (!xval)
+                    return NULL;
+                todo = SprintCString(&ss->sprinter, xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_SPREADARRAY:
+                rval = PopStr(ss, JSOP_NOP);
+                xval = JS_strdup(cx, rval);
+                if (!xval)
+                    return NULL;
+                todo = Sprint(&ss->sprinter, "[%s]", xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_SPREADCALL:
+              case JSOP_SPREADNEW:
+                rval = PopStr(ss, JSOP_NOP);            /* arguments */
+                xval = PopStr(ss, JSOP_NOP);            /* this */
+                thisArg = (*xval != '\0');
+                lval = PopStr(ss, op);                  /* callee */
+                xval = thisArg
+                       ? JS_smprintf("%s.apply(this, [%s])", lval, rval)
+                       : JS_smprintf("%s%s(%s)",
+                                     (saveop == JSOP_SPREADNEW) ? "new " : "",
+                                     lval, rval);
+                if (!xval)
+                    return NULL;
+                todo = SprintCString(&ss->sprinter, xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_SUPERGET:
+                rval = POP_STR();
+                lval = POP_STR();
+                xval = JS_smprintf("%s[%s]", lval, rval);
+                if (!xval)
+                    return NULL;
+                todo = SprintCString(&ss->sprinter, xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_SUPERSET:
+                rval = POP_STR();
+                xval = POP_STR();
+                lval = POP_STR();
+                xval = JS_smprintf("%s[%s] = %s", lval, xval, rval);
+                if (!xval)
+                    return NULL;
+                todo = SprintCString(&ss->sprinter, xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_CLASS:
+                /* Members are not printed: keep the constructor. */
+                rval = POP_STR();
+                (void) PopStr(ss, JSOP_NOP);
+                xval = JS_strdup(cx, rval);
+                if (!xval)
+                    return NULL;
+                todo = SprintCString(&ss->sprinter, xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_DEFMEMBER:
+                (void) PopStr(ss, JSOP_NOP);            /* value */
+                (void) PopStr(ss, JSOP_NOP);            /* key */
+                rval = POP_STR();
+                xval = JS_strdup(cx, rval);
+                if (!xval)
+                    return NULL;
+                todo = SprintCString(&ss->sprinter, xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_CLASSENTER:
+              case JSOP_SUPERINIT:
+                todo = -2;
+                break;
+
+              case JSOP_OBJSPREAD:
+                rval = POP_STR();
+                lval = PopStr(ss, JSOP_NOP);
+                xval = JS_smprintf("%s%s...%s", lval,
+                                   (lval[1] != '\0') ? ", " : "", rval);
+                if (!xval)
+                    return NULL;
+                todo = SprintCString(&ss->sprinter, xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_RESTARGS:
+                todo = Sprint(&ss->sprinter,
+                              "Array.prototype.slice.call(arguments, %u)",
+                              (unsigned) GET_UINT16(pc));
+                break;
+
+              case JSOP_SLICEFROM:
+              case JSOP_OBJREST:
+                /* Only met when DecompileDestructuring stops before them. */
+                if (saveop == JSOP_OBJREST)
+                    (void) PopStr(ss, JSOP_NOP);
+                rval = POP_STR();
+                xval = JS_strdup(cx, rval);
+                if (!xval)
+                    return NULL;
+                todo = SprintCString(&ss->sprinter, xval);
+                JS_free(cx, (char *)xval);
+                break;
+
+              case JSOP_COALESCE:
+              case JSOP_COALESCEX:
+                xval = "??";
+                goto do_logical_connective;
+
+              case JSOP_OPTPROP:
+              case JSOP_OPTPROPX:
+                xval = "?";
+                goto do_optional;
+
+              case JSOP_OPTELEM:
+              case JSOP_OPTELEMX:
+              case JSOP_OPTCALL:
+              case JSOP_OPTCALLX:
+                xval = "?.";
+
+              do_optional:
+                /*
+                 * Mark the object or callee, so that the access which follows
+                 * prints as a?.b, a?.[k] or f?.().
+                 */
+                rval = PopStr(ss, JSOP_GETPROP);
+                todo = Sprint(&ss->sprinter, "%s%s", rval, xval);
+                saveop = JSOP_GETPROP;
+                break;
+
               case JSOP_AND:
               case JSOP_ANDX:
                 xval = "&&";
@@ -2810,15 +2980,18 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
                 rval = GetStr(ss, ss->top-1);
                 RETRACT(&ss->sprinter, rval);
                 if (ss->inArrayInit) {
-                    todo = Sprint(&ss->sprinter, " %s in %s)", lval, rval);
+                    todo = Sprint(&ss->sprinter, " %s %s %s)",
+                                  lval, forof ? "of" : "in", rval);
+                    forof = JS_FALSE;
                     if (todo < 0)
                         return NULL;
                     ss->offsets[ss->top-1] = todo;
                     ss->sprinter.offset += PAREN_SLOP;
                     DECOMPILE_CODE(pc + oplen, tail - oplen);
                 } else {
-                    js_printf(SET_MAYBE_BRACE(jp), "\t%s in %s) {\n",
-                              lval, rval);
+                    js_printf(SET_MAYBE_BRACE(jp), "\t%s %s %s) {\n",
+                              lval, forof ? "of" : "in", rval);
+                    forof = JS_FALSE;
                     jp->indent += 4;
                     DECOMPILE_CODE(pc + oplen, tail - oplen);
                     jp->indent -= 4;
@@ -3017,8 +3190,12 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
                     }
                 }
 
-                /* Skip the JSOP_PUSHOBJ-created empty string. */
+                /*
+                 * Skip the JSOP_PUSHOBJ-created empty string.  A super call
+                 * pushes "this" there instead.
+                 */
                 LOCAL_ASSERT(ss->top >= 2);
+                thisArg = (ss->sprinter.base[GetOff(ss, ss->top - 1)] != '\0');
                 (void) PopOff(ss, op);
 
                 op = saveop;
@@ -3032,6 +3209,9 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
                         lval = rval = "";
                     todo = Sprint(&ss->sprinter, "%s %s%s",
                                   js_new_str, argv[0], lval);
+                } else if (thisArg) {
+                    todo = Sprint(&ss->sprinter, "%s.call(this%s",
+                                  argv[0], argc ? ", " : "");
                 } else {
                     todo = Sprint(&ss->sprinter, ss_format,
                                   argv[0], lval);
@@ -4019,6 +4199,11 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
                 op = JSOP_NOP;           /* turn off parens */
                 todo = Sprint(&ss->sprinter, "<>%s</>", POP_STR());
                 inXML = JS_FALSE;
+                break;
+
+              case JSOP_FOROF:
+                forof = JS_TRUE;
+                todo = -2;
                 break;
 
               case JSOP_FOREACH:

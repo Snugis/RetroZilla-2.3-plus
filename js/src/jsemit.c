@@ -798,6 +798,10 @@ OptimizeSpanDeps(JSContext *cx, JSCodeGenerator *cg)
                       case JSOP_IFNE:         op = JSOP_IFNEX; break;
                       case JSOP_OR:           op = JSOP_ORX; break;
                       case JSOP_AND:          op = JSOP_ANDX; break;
+                      case JSOP_COALESCE:     op = JSOP_COALESCEX; break;
+                      case JSOP_OPTPROP:      op = JSOP_OPTPROPX; break;
+                      case JSOP_OPTELEM:      op = JSOP_OPTELEMX; break;
+                      case JSOP_OPTCALL:      op = JSOP_OPTCALLX; break;
                       case JSOP_GOSUB:        op = JSOP_GOSUBX; break;
                       case JSOP_CASE:         op = JSOP_CASEX; break;
                       case JSOP_DEFAULT:      op = JSOP_DEFAULTX; break;
@@ -2125,6 +2129,12 @@ CheckSideEffects(JSContext *cx, JSTreeContext *tc, JSParseNode *pn,
     if (!pn || *answer)
         return ok;
 
+    /* These can run a getter or setter. */
+    if (pn->pn_type == TOK_SUPERGET || pn->pn_type == TOK_SUPERSET) {
+        *answer = JS_TRUE;
+        return ok;
+    }
+
     switch (pn->pn_arity) {
       case PN_FUNC:
         /*
@@ -3267,16 +3277,17 @@ EmitDestructuringDecls(JSContext *cx, JSCodeGenerator *cg, JSOp prologOp,
         for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
             if (pn2->pn_type == TOK_COMMA)
                 continue;
-            emitter = (pn2->pn_type == TOK_NAME)
+            pn3 = (pn2->pn_type == TOK_SPREAD) ? pn2->pn_kid : pn2;
+            emitter = (pn3->pn_type == TOK_NAME)
                       ? EmitDestructuringDecl
                       : EmitDestructuringDecls;
-            if (!emitter(cx, cg, prologOp, pn2))
+            if (!emitter(cx, cg, prologOp, pn3))
                 return JS_FALSE;
         }
     } else {
         JS_ASSERT(pn->pn_type == TOK_RC);
         for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
-            pn3 = pn2->pn_right;
+            pn3 = (pn2->pn_type == TOK_SPREAD) ? pn2->pn_kid : pn2->pn_right;
             emitter = (pn3->pn_type == TOK_NAME)
                       ? EmitDestructuringDecl
                       : EmitDestructuringDecls;
@@ -3289,6 +3300,9 @@ EmitDestructuringDecls(JSContext *cx, JSCodeGenerator *cg, JSOp prologOp,
 
 static JSBool
 EmitDestructuringOpsHelper(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn);
+
+static JSBool
+EmitSpreadElements(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn);
 
 static JSBool
 EmitDestructuringLHS(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn,
@@ -3415,6 +3429,39 @@ EmitDestructuringOpsHelper(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
          * to the lvalue node, which is in the value-initializing position.
          */
         doElemOp = JS_TRUE;
+        if (pn2->pn_type == TOK_SPREAD) {
+            /* "...r": the rest of the array, or the other properties. */
+            if (pn->pn_type == TOK_RB) {
+                EMIT_UINT16_IMM_OP(JSOP_SLICEFROM, index);
+            } else {
+                JSParseNode *prop;
+
+                if (js_Emit1(cx, cg, JSOP_SPREADINIT) < 0)
+                    return JS_FALSE;
+                for (prop = pn->pn_head; prop != pn2; prop = prop->pn_next) {
+                    JSAtomListElement *ale;
+
+                    pn3 = prop->pn_left;
+                    if (pn3->pn_type == TOK_NUMBER) {
+                        if (!EmitNumberOp(cx, pn3->pn_dval, cg))
+                            return JS_FALSE;
+                    } else {
+                        ale = js_IndexAtom(cx, pn3->pn_atom, &cg->atomList);
+                        if (!ale)
+                            return JS_FALSE;
+                        EMIT_ATOM_INDEX_OP(JSOP_STRING, ALE_INDEX(ale));
+                    }
+                    if (js_Emit1(cx, cg, JSOP_SPREADPUSH) < 0)
+                        return JS_FALSE;
+                }
+                if (js_Emit1(cx, cg, JSOP_OBJREST) < 0)
+                    return JS_FALSE;
+            }
+            if (!EmitDestructuringLHS(cx, cg, pn2->pn_kid, JS_TRUE))
+                return JS_FALSE;
+            JS_ASSERT(cg->stackDepth == stackDepth);
+            continue;
+        }
         if (pn->pn_type == TOK_RB) {
             if (!EmitNumberOp(cx, index, cg))
                 return JS_FALSE;
@@ -3576,6 +3623,7 @@ MaybeEmitGroupAssignment(JSContext *cx, JSCodeGenerator *cg, JSOp declOp,
     lhs = pn->pn_left;
     rhs = pn->pn_right;
     if (lhs->pn_type == TOK_RB && rhs->pn_type == TOK_RB &&
+        !((lhs->pn_extra | rhs->pn_extra) & PNX_SPREAD) &&
         lhs->pn_count <= rhs->pn_count &&
         (rhs->pn_count == 0 ||
          rhs->pn_head->pn_type != TOK_DEFSHARP)) {
@@ -3901,6 +3949,64 @@ GettableNoteForNextOp(JSCodeGenerator *cg)
     return JS_FALSE;
 }
 #endif
+
+/* Build on the stack the array of a literal or argument list with "...". */
+static JSBool
+EmitSpreadElements(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
+{
+    JSOp op;
+
+    if (js_Emit1(cx, cg, JSOP_SPREADINIT) < 0)
+        return JS_FALSE;
+    for (; pn; pn = pn->pn_next) {
+        op = JSOP_SPREADPUSH;
+        if (pn->pn_type == TOK_SPREAD) {
+            op = JSOP_SPREADEXPAND;
+            if (!js_EmitTree(cx, cg, pn->pn_kid))
+                return JS_FALSE;
+        } else if (pn->pn_type == TOK_COMMA && pn->pn_arity == PN_NULLARY) {
+            /* A hole becomes an undefined element: "void 0". */
+            if (!EmitNumberOp(cx, 0, cg) || js_Emit1(cx, cg, JSOP_VOID) < 0)
+                return JS_FALSE;
+        } else {
+            if (!js_EmitTree(cx, cg, pn))
+                return JS_FALSE;
+        }
+        if (js_Emit1(cx, cg, op) < 0)
+            return JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
+/*
+ * Point the short-circuit jumps of an optional chain at the current offset.
+ * They are found along the chain itself: object of a property or element,
+ * callee of a call.
+ */
+static JSBool
+PatchOptionalChain(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
+{
+    while (pn) {
+        switch (pn->pn_type) {
+          case TOK_OPTCHECK:
+            CHECK_AND_SET_JUMP_OFFSET_AT(cx, cg, pn->pn_num);
+            pn = pn->pn_kid;
+            break;
+          case TOK_DOT:
+            pn = pn->pn_expr;
+            break;
+          case TOK_LB:
+            pn = (pn->pn_arity == PN_LIST) ? pn->pn_head : pn->pn_left;
+            break;
+          case TOK_LP:
+            pn = pn->pn_head;
+            break;
+          default:
+            return JS_TRUE;
+        }
+    }
+    return JS_TRUE;
+}
 
 JSBool
 js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
@@ -4303,7 +4409,8 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
 #if JS_HAS_DESTRUCTURING
             JS_ASSERT(pn->pn_op == JSOP_FORIN ||
                       pn->pn_op == JSOP_FOREACHKEYVAL ||
-                      pn->pn_op == JSOP_FOREACH);
+                      pn->pn_op == JSOP_FOREACH ||
+                      pn->pn_op == JSOP_FOROF);
 #else
             JS_ASSERT(pn->pn_op == JSOP_FORIN || pn->pn_op == JSOP_FOREACH);
 #endif
@@ -5514,6 +5621,86 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
             return JS_FALSE;
         break;
 
+      case TOK_RESTARGS:
+        EMIT_UINT16_IMM_OP(JSOP_RESTARGS, (jsatomid) pn->pn_dval);
+        break;
+
+      case TOK_SUPERGET:
+        if (!js_EmitTree(cx, cg, pn->pn_left) ||
+            !js_EmitTree(cx, cg, pn->pn_right) ||
+            js_Emit1(cx, cg, JSOP_SUPERGET) < 0) {
+            return JS_FALSE;
+        }
+        break;
+
+      case TOK_SUPERSET:
+        if (!js_EmitTree(cx, cg, pn->pn_kid1) ||
+            !js_EmitTree(cx, cg, pn->pn_kid2) ||
+            !js_EmitTree(cx, cg, pn->pn_kid3) ||
+            js_Emit1(cx, cg, JSOP_SUPERSET) < 0) {
+            return JS_FALSE;
+        }
+        break;
+
+      case TOK_CLASSENTER:
+        EMIT_UINT16_IMM_OP(JSOP_CLASSENTER, (jsatomid) pn->pn_dval);
+        break;
+
+      case TOK_CLASS:
+        /* Parent (or null), constructor, then the members one by one. */
+        pn2 = pn->pn_head;
+        if (pn->pn_extra) {
+            if (!js_EmitTree(cx, cg, pn2))
+                return JS_FALSE;
+            pn2 = pn2->pn_next;
+        } else if (js_Emit1(cx, cg, JSOP_NULL) < 0) {
+            return JS_FALSE;
+        }
+        if (!js_EmitTree(cx, cg, pn2))
+            return JS_FALSE;
+        EMIT_UINT16_IMM_OP(JSOP_CLASS, (jsatomid) pn->pn_extra);
+        for (pn2 = pn2->pn_next; pn2; pn2 = pn2->pn_next) {
+            if (!js_EmitTree(cx, cg, pn2->pn_head) ||
+                !js_EmitTree(cx, cg, pn2->pn_head->pn_next)) {
+                return JS_FALSE;
+            }
+            EMIT_UINT16_IMM_OP(JSOP_DEFMEMBER, (jsatomid) pn2->pn_extra);
+        }
+        break;
+
+      case TOK_SPREAD:
+        /* Only lists handle it; anywhere else "..." is an error. */
+        js_ReportCompileErrorNumber(cx, pn, JSREPORT_PN | JSREPORT_ERROR,
+                                    JSMSG_SYNTAX_ERROR);
+        return JS_FALSE;
+
+      case TOK_COALESCE:
+        if (!js_EmitTree(cx, cg, pn->pn_left))
+            return JS_FALSE;
+        jmp = EmitJump(cx, cg, JSOP_COALESCE, 0);
+        if (jmp < 0)
+            return JS_FALSE;
+        if (!js_EmitTree(cx, cg, pn->pn_right))
+            return JS_FALSE;
+        CHECK_AND_SET_JUMP_OFFSET_AT(cx, cg, jmp);
+        break;
+
+      case TOK_OPTCHECK:
+        if (!js_EmitTree(cx, cg, pn->pn_kid))
+            return JS_FALSE;
+        jmp = EmitJump(cx, cg, pn->pn_op, 0);
+        if (jmp < 0)
+            return JS_FALSE;
+        pn->pn_num = (jsint) jmp;
+        break;
+
+      case TOK_OPTEND:
+        if (!js_EmitTree(cx, cg, pn->pn_kid))
+            return JS_FALSE;
+        if (!PatchOptionalChain(cx, cg, pn->pn_kid))
+            return JS_FALSE;
+        break;
+
       case TOK_OR:
       case TOK_AND:
         /*
@@ -5889,8 +6076,12 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
          * Push the virtual machine's "obj" register, which was set by a
          * name, property, or element get (or set) bytecode.
          */
-        if (js_Emit1(cx, cg, JSOP_PUSHOBJ) < 0)
+        if (js_Emit1(cx, cg, (pn->pn_type == TOK_LP &&
+                              (pn->pn_extra & PNX_SUPER))
+                             ? JSOP_THIS
+                             : JSOP_PUSHOBJ) < 0) {
             return JS_FALSE;
+        }
 
         /* Remember start of callable-object bytecode for decompilation hint. */
         off = top;
@@ -5902,6 +6093,21 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
          */
         oldflags = cg->treeContext.flags;
         cg->treeContext.flags &= ~TCF_IN_FOR_INIT;
+        if (pn->pn_extra & PNX_SPREAD) {
+            if (!EmitSpreadElements(cx, cg, pn2->pn_next))
+                return JS_FALSE;
+            cg->treeContext.flags |= oldflags & TCF_IN_FOR_INIT;
+            if (js_Emit1(cx, cg, (pn->pn_op == JSOP_NEW)
+                                 ? JSOP_SPREADNEW
+                                 : JSOP_SPREADCALL) < 0) {
+                return JS_FALSE;
+            }
+            if (pn->pn_type == TOK_LP && (pn->pn_extra & PNX_SUPERCTOR) &&
+                js_Emit1(cx, cg, JSOP_SUPERINIT) < 0) {
+                return JS_FALSE;
+            }
+            break;
+        }
         for (pn2 = pn2->pn_next; pn2; pn2 = pn2->pn_next) {
             if (!js_EmitTree(cx, cg, pn2))
                 return JS_FALSE;
@@ -5913,6 +6119,10 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
         argc = pn->pn_count - 1;
         if (js_Emit3(cx, cg, pn->pn_op, ARGC_HI(argc), ARGC_LO(argc)) < 0)
             return JS_FALSE;
+        if (pn->pn_type == TOK_LP && (pn->pn_extra & PNX_SUPERCTOR) &&
+            js_Emit1(cx, cg, JSOP_SUPERINIT) < 0) {
+            return JS_FALSE;
+        }
         break;
       }
 
@@ -6036,6 +6246,14 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
          * but use a stack slot for t and avoid dup'ing and popping it via
          * the JSOP_NEWINIT and JSOP_INITELEM bytecodes.
          */
+        if (pn->pn_type == TOK_RB && (pn->pn_extra & PNX_SPREAD)) {
+            if (!EmitSpreadElements(cx, cg, pn->pn_head) ||
+                js_Emit1(cx, cg, JSOP_SPREADARRAY) < 0) {
+                return JS_FALSE;
+            }
+            break;
+        }
+
         ale = js_IndexAtom(cx, CLASS_ATOM(cx, Array), &cg->atomList);
         if (!ale)
             return JS_FALSE;
@@ -6133,6 +6351,14 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
 #endif
 
         for (; pn2; pn2 = pn2->pn_next) {
+            if (pn2->pn_type == TOK_SPREAD) {
+                if (!js_EmitTree(cx, cg, pn2->pn_kid) ||
+                    js_Emit1(cx, cg, JSOP_OBJSPREAD) < 0) {
+                    return JS_FALSE;
+                }
+                continue;
+            }
+
             /* Emit an index for t[2], else map an atom for t.p or t['%q']. */
             pn3 = pn2->pn_left;
             switch (pn3->pn_type) {

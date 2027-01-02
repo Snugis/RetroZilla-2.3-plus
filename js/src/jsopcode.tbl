@@ -483,3 +483,47 @@ OPDEF(JSOP_LEAVEBLOCKEXPR,215,"leaveblockexpr",NULL,  3,  0,  0,  1,  JOF_UINT16
  * undefined (no own property) -- see JSOP_INITELEM.
  */
 OPDEF(JSOP_INITHOLE,  216,"inithole",   NULL,         1,  1,  0,  3,  JOF_BYTE |JOF_ELEM|JOF_DETECTING)
+
+/*
+ * ES2020 "a ?? b": like JSOP_OR, but keeps the left operand unless it is null
+ * or undefined.  "a?.b", "a?.[k]" and "f?.()": if the value on the stack is
+ * null or undefined, replace it by undefined and jump to the end of the chain.
+ * JSOP_FOROF converts its operand to a for-of value iterator.
+ */
+OPDEF(JSOP_COALESCE,  217,"coalesce",  NULL,         3,  1,  0,  4,  JOF_JUMP|JOF_DETECTING)
+OPDEF(JSOP_COALESCEX, 218,"coalescex", NULL,         5,  1,  0,  4,  JOF_JUMPX|JOF_DETECTING)
+OPDEF(JSOP_OPTPROP,   219,"optprop",   NULL,         3,  1,  1, 18,  JOF_JUMP|JOF_DETECTING)
+OPDEF(JSOP_OPTPROPX,  220,"optpropx",  NULL,         5,  1,  1, 18,  JOF_JUMPX|JOF_DETECTING)
+OPDEF(JSOP_OPTELEM,   221,"optelem",   NULL,         3,  1,  1, 18,  JOF_JUMP|JOF_DETECTING)
+OPDEF(JSOP_OPTELEMX,  222,"optelemx",  NULL,         5,  1,  1, 18,  JOF_JUMPX|JOF_DETECTING)
+OPDEF(JSOP_OPTCALL,   223,"optcall",   NULL,         3,  1,  1, 18,  JOF_JUMP|JOF_DETECTING)
+OPDEF(JSOP_OPTCALLX,  224,"optcallx",  NULL,         5,  1,  1, 18,  JOF_JUMPX|JOF_DETECTING)
+OPDEF(JSOP_FOROF,     225,"forof",     NULL,         1,  1,  1,  0,  JOF_BYTE)
+
+/*
+ * Spread and rest.  A literal or argument list that contains "...x" is built
+ * as an array: SPREADINIT, then SPREADPUSH or SPREADEXPAND per element, then
+ * SPREADARRAY, SPREADCALL or SPREADNEW.
+ */
+OPDEF(JSOP_SPREADINIT,   226,"spreadinit",   NULL,   1,  0,  1, 19,  JOF_BYTE)
+OPDEF(JSOP_SPREADPUSH,   227,"spreadpush",   NULL,   1,  2,  1,  3,  JOF_BYTE)
+OPDEF(JSOP_SPREADEXPAND, 228,"spreadexpand", NULL,   1,  2,  1,  3,  JOF_BYTE)
+OPDEF(JSOP_SPREADARRAY,  229,"spreadarray",  NULL,   1,  1,  1, 19,  JOF_BYTE)
+OPDEF(JSOP_SPREADCALL,   230,"spreadcall",   NULL,   1,  3,  1, 18,  JOF_BYTE)
+OPDEF(JSOP_SPREADNEW,    231,"spreadnew",    NULL,   1,  3,  1, 17,  JOF_BYTE)
+OPDEF(JSOP_OBJSPREAD,    232,"objspread",    NULL,   1,  2,  1,  3,  JOF_BYTE)
+OPDEF(JSOP_OBJREST,      233,"objrest",      NULL,   1,  2,  1,  3,  JOF_BYTE)
+OPDEF(JSOP_RESTARGS,     234,"restargs",     NULL,   3,  0,  1, 18,  JOF_UINT16)
+OPDEF(JSOP_SLICEFROM,    235,"slicefrom",    NULL,   3,  1,  1, 18,  JOF_UINT16)
+
+/*
+ * Classes.  CLASS links the constructor to its parent and makes the prototype,
+ * DEFMEMBER adds one method, accessor or field, CLASSENTER starts every
+ * constructor and SUPERINIT follows every super() call.
+ */
+OPDEF(JSOP_CLASS,        236,"class",        NULL,   3,  2,  1, 18,  JOF_UINT16)
+OPDEF(JSOP_DEFMEMBER,    237,"defmember",    NULL,   3,  3,  1,  3,  JOF_UINT16)
+OPDEF(JSOP_CLASSENTER,   238,"classenter",   NULL,   3,  0,  0,  0,  JOF_UINT16)
+OPDEF(JSOP_SUPERINIT,    239,"superinit",    NULL,   1,  1,  1, 18,  JOF_BYTE)
+OPDEF(JSOP_SUPERGET,     240,"superget",     NULL,   1,  2,  1, 18,  JOF_BYTE)
+OPDEF(JSOP_SUPERSET,     241,"superset",     NULL,   1,  3,  1,  3,  JOF_BYTE)
