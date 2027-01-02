@@ -1200,6 +1200,7 @@ nsTableOuterFrame::IsAutoWidth(nsIFrame& aTableOrCaption,
     case eStyleUnit_Proportional: // illegal for table, so ignored
       break;
     case eStyleUnit_Coord:
+    case eStyleUnit_Calc:    // resolved by the reflow state
       isAuto = PR_FALSE;
       break;
     case eStyleUnit_Percent:

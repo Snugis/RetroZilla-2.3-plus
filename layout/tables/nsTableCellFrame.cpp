@@ -840,7 +840,7 @@ NS_METHOD nsTableCellFrame::Reflow(nsPresContext*          aPresContext,
     kidOrigin.MoveTo(leftInset, topInset);
   } else {
     // handle percent padding-left which was 0 during initial reflow
-    if (eStyleUnit_Percent == aReflowState.mStylePadding->mPadding.GetLeftUnit()) {
+    if (RZIsPercentUnit(aReflowState.mStylePadding->mPadding.GetLeftUnit())) {
       nsRect kidRect = firstKid->GetRect();
       // only move in the x direction for the same reason as above
       kidOrigin.MoveTo(leftInset, kidRect.y);

@@ -4048,6 +4048,19 @@ CalcPercentPadding(nscoord      aBasis,
   return NSToCoordRound(((float)aBasis) * percent);
 }
 
+// a calc() of a percentage and a length
+static nscoord
+RZCalcPadding(nscoord aBasis, const nsStyleCoord& aCoord)
+{
+  nscoord length;
+  float percent;
+  RZGetCalc(aCoord, length, percent);
+  nscoord result = length;
+  if (NS_UNCONSTRAINEDSIZE != aBasis)
+    result += NSToCoordRound(float(aBasis) * percent);
+  return PR_MAX(0, result);
+}
+
 void 
 GetPaddingFor(const nsSize&         aBasis, 
               const nsStylePadding& aPaddingData, 
@@ -4055,7 +4068,10 @@ GetPaddingFor(const nsSize&         aBasis,
 {
   nsStyleCoord styleCoord;
   aPaddingData.mPadding.GetTop(styleCoord);
-  if (eStyleUnit_Percent == aPaddingData.mPadding.GetTopUnit()) {
+  if (eStyleUnit_Calc == aPaddingData.mPadding.GetTopUnit()) {
+    aPadding.top = RZCalcPadding(aBasis.height, styleCoord);
+  }
+  else if (eStyleUnit_Percent == aPaddingData.mPadding.GetTopUnit()) {
     aPadding.top = CalcPercentPadding(aBasis.height, styleCoord);
   }
   else if (eStyleUnit_Coord == aPaddingData.mPadding.GetTopUnit()) {
@@ -4063,7 +4079,10 @@ GetPaddingFor(const nsSize&         aBasis,
   }
 
   aPaddingData.mPadding.GetRight(styleCoord);
-  if (eStyleUnit_Percent == aPaddingData.mPadding.GetRightUnit()) {
+  if (eStyleUnit_Calc == aPaddingData.mPadding.GetRightUnit()) {
+    aPadding.right = RZCalcPadding(aBasis.width, styleCoord);
+  }
+  else if (eStyleUnit_Percent == aPaddingData.mPadding.GetRightUnit()) {
     aPadding.right = CalcPercentPadding(aBasis.width, styleCoord);
   }
   else if (eStyleUnit_Coord == aPaddingData.mPadding.GetTopUnit()) {
@@ -4071,7 +4090,10 @@ GetPaddingFor(const nsSize&         aBasis,
   }
 
   aPaddingData.mPadding.GetBottom(styleCoord);
-  if (eStyleUnit_Percent == aPaddingData.mPadding.GetBottomUnit()) {
+  if (eStyleUnit_Calc == aPaddingData.mPadding.GetBottomUnit()) {
+    aPadding.bottom = RZCalcPadding(aBasis.height, styleCoord);
+  }
+  else if (eStyleUnit_Percent == aPaddingData.mPadding.GetBottomUnit()) {
     aPadding.bottom = CalcPercentPadding(aBasis.height, styleCoord);
   }
   else if (eStyleUnit_Coord == aPaddingData.mPadding.GetTopUnit()) {
@@ -4079,7 +4101,10 @@ GetPaddingFor(const nsSize&         aBasis,
   }
 
   aPaddingData.mPadding.GetLeft(styleCoord);
-  if (eStyleUnit_Percent == aPaddingData.mPadding.GetLeftUnit()) {
+  if (eStyleUnit_Calc == aPaddingData.mPadding.GetLeftUnit()) {
+    aPadding.left = RZCalcPadding(aBasis.width, styleCoord);
+  }
+  else if (eStyleUnit_Percent == aPaddingData.mPadding.GetLeftUnit()) {
     aPadding.left = CalcPercentPadding(aBasis.width, styleCoord);
   }
   else if (eStyleUnit_Coord == aPaddingData.mPadding.GetTopUnit()) {

@@ -151,9 +151,10 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   `width: calc(100px + 20px)`, `padding: calc(4px + 2px) calc(3px * 2)`,
   `width: calc((10px + 5px) * 2)`. A sum of percentages folds into one percentage
   (`calc(60% + 10%)` is `70%`). Lengths and percentages can be mixed (`calc(100% - 20px)`) in
-  `width`, `height`, their `min-` / `max-` forms and `left` / `right` / `top` / `bottom` of blocks
-  and flex items; not yet in margins, paddings, tables or font sizes, where such a declaration is
-  still dropped
+  `width`, `height`, their `min-` / `max-` forms, `left` / `right` / `top` / `bottom`, margins and
+  paddings, and in the width of a table and of columns and first-row cells of a
+  `table-layout: fixed` table. Automatic table layout ignores such a column width, and in font
+  sizes the declaration is still dropped
 * WebP images (lossy, lossless, transparency), decoded by the bundled libwebp 1.6.0 (BSD
   licence, `modules/libpr0n/decoders/webp/libwebp`). Image requests now send `Accept: image/webp`.
   Animations play like animated GIFs, with full transparency. An image appears once it has been

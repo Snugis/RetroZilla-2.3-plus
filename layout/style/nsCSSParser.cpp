@@ -5356,8 +5356,21 @@ PRBool CSSParserImpl::ParseDirectionalBoxProperty(nsresult& aErrorCode,
 PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
                                     nsCSSProperty aPropID)
 {
-  // only sizes and offsets are resolved against the containing block
+  // sizes, offsets, margins and paddings are resolved against the
+  // containing block
   mCalcPercentOk =
+    aPropID == eCSSProperty_margin || aPropID == eCSSProperty_margin_top ||
+    aPropID == eCSSProperty_margin_bottom ||
+    aPropID == eCSSProperty_margin_left ||
+    aPropID == eCSSProperty_margin_right ||
+    aPropID == eCSSProperty_margin_start ||
+    aPropID == eCSSProperty_margin_end || aPropID == eCSSProperty_padding ||
+    aPropID == eCSSProperty_padding_top ||
+    aPropID == eCSSProperty_padding_bottom ||
+    aPropID == eCSSProperty_padding_left ||
+    aPropID == eCSSProperty_padding_right ||
+    aPropID == eCSSProperty_padding_start ||
+    aPropID == eCSSProperty_padding_end || aPropID == eCSSProperty_inset ||
     aPropID == eCSSProperty_width || aPropID == eCSSProperty_min_width ||
     aPropID == eCSSProperty_max_width || aPropID == eCSSProperty_height ||
     aPropID == eCSSProperty_min_height ||
@@ -7140,6 +7153,7 @@ PRBool CSSParserImpl::ParseLogicalPair(nsresult& aErrorCode, PRBool aPadding,
                       : eCSSProperty_margin_right_value;
   }
   nsCSSValue start, end;
+  mCalcPercentOk = PR_TRUE;
   if (!ParseSingleValueProperty(aErrorCode, start, first))
     return PR_FALSE;
   if (!ParseSingleValueProperty(aErrorCode, end, second))

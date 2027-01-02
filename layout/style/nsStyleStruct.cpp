@@ -77,6 +77,7 @@ inline nscoord CalcSideFor(const nsIFrame* aFrame, const nsStyleCoord& aCoord,
       break;
 
     case eStyleUnit_Percent:
+    case eStyleUnit_Calc:
       {
         nscoord baseWidth = 0;
         nsIFrame* frame = aFrame ?
@@ -97,7 +98,15 @@ inline nscoord CalcSideFor(const nsIFrame* aFrame, const nsStyleCoord& aCoord,
             baseWidth -= (padding.left + padding.right);
           }
         }
-        result = (nscoord)((float)baseWidth * aCoord.GetPercentValue());
+        if (eStyleUnit_Calc == aCoord.GetUnit()) {
+          nscoord length;
+          float percent;
+          RZGetCalc(aCoord, length, percent);
+          result = (nscoord)((float)baseWidth * percent) + length;
+        }
+        else {
+          result = (nscoord)((float)baseWidth * aCoord.GetPercentValue());
+        }
       }
       break;
 

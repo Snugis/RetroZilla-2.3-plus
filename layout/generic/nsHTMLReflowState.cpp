@@ -2463,6 +2463,11 @@ nsHTMLReflowState::ComputePadding(nscoord aContainingBlockWidth,
                            mStylePadding->mPadding.GetBottomUnit(),
                            mStylePadding->mPadding.GetBottom(bottom),
                            mComputedPadding.bottom);
+    // calc() can come out below zero, padding cannot
+    mComputedPadding.left = PR_MAX(0, mComputedPadding.left);
+    mComputedPadding.right = PR_MAX(0, mComputedPadding.right);
+    mComputedPadding.top = PR_MAX(0, mComputedPadding.top);
+    mComputedPadding.bottom = PR_MAX(0, mComputedPadding.bottom);
   }
   // a table row/col group, row/col doesn't have padding
   if (frame) {
