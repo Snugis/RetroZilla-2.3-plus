@@ -735,6 +735,7 @@ struct nsStyleText : public nsStyleStruct {
   PRUint8 mTextAlign;                   // [inherited] see nsStyleConsts.h
   PRUint8 mTextTransform;               // [inherited] see nsStyleConsts.h
   PRUint8 mWhiteSpace;                  // [inherited] see nsStyleConsts.h
+  PRUint8 mWordWrap;                    // [inherited] see nsStyleConsts.h
 
   nsStyleCoord  mLetterSpacing;         // [inherited] 
   nsStyleCoord  mLineHeight;            // [inherited] 
@@ -1222,6 +1223,9 @@ struct nsStyleXUL : public nsStyleStruct {
   PRUint8       mBoxDirection;          // [reset] see nsStyleConsts.h
   PRUint8       mBoxOrient;             // [reset] see nsStyleConsts.h
   PRUint8       mBoxPack;               // [reset] see nsStyleConsts.h
+  float         mBoxShrink;             // [reset] flex-shrink
+  PRUint8       mBoxAlignSelf;          // [reset] align-self
+  nsStyleCoord  mBoxBasis;              // [reset] flex-basis: coord, percent, auto
 };
 
 struct nsStyleColumn : public nsStyleStruct {

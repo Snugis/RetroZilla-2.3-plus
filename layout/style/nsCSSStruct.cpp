@@ -247,7 +247,8 @@ nsCSSText::nsCSSText(const nsCSSText& aCopy)
     mTextShadow(nsnull),
     mUnicodeBidi(aCopy.mUnicodeBidi),
     mLineHeight(aCopy.mLineHeight),
-    mWhiteSpace(aCopy.mWhiteSpace)
+    mWhiteSpace(aCopy.mWhiteSpace),
+    mWordWrap(aCopy.mWordWrap)
 {
   MOZ_COUNT_CTOR(nsCSSText);
 }
@@ -291,6 +292,7 @@ void nsCSSText::List(FILE* out, PRInt32 aIndent) const
   mUnicodeBidi.AppendToString(buffer, eCSSProperty_unicode_bidi);
   mLineHeight.AppendToString(buffer, eCSSProperty_line_height);
   mWhiteSpace.AppendToString(buffer, eCSSProperty_white_space);
+  mWordWrap.AppendToString(buffer, eCSSProperty_word_wrap);
   fputs(NS_LossyConvertUCS2toASCII(buffer).get(), out);
 }
 #endif
@@ -1136,7 +1138,9 @@ nsCSSXUL::nsCSSXUL(void)
 nsCSSXUL::nsCSSXUL(const nsCSSXUL& aCopy)
   : mBoxAlign(aCopy.mBoxAlign), mBoxDirection(aCopy.mBoxDirection),
     mBoxFlex(aCopy.mBoxFlex), mBoxOrient(aCopy.mBoxOrient),
-    mBoxPack(aCopy.mBoxPack), mBoxOrdinal(aCopy.mBoxOrdinal)
+    mBoxPack(aCopy.mBoxPack), mBoxOrdinal(aCopy.mBoxOrdinal),
+    mBoxShrink(aCopy.mBoxShrink), mBoxAlignSelf(aCopy.mBoxAlignSelf),
+    mBoxBasis(aCopy.mBoxBasis)
 {
   MOZ_COUNT_CTOR(nsCSSXUL);
 }
@@ -1159,6 +1163,8 @@ void nsCSSXUL::List(FILE* out, PRInt32 aIndent) const
   mBoxOrient.AppendToString(buffer, eCSSProperty_box_orient);
   mBoxPack.AppendToString(buffer, eCSSProperty_box_pack);
   mBoxOrdinal.AppendToString(buffer, eCSSProperty_box_ordinal_group);
+  mBoxShrink.AppendToString(buffer, eCSSProperty_box_shrink);
+  mBoxAlignSelf.AppendToString(buffer, eCSSProperty_box_align_self);
   fputs(NS_LossyConvertUCS2toASCII(buffer).get(), out);
 }
 #endif

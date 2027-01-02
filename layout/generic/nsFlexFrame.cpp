@@ -57,7 +57,10 @@ struct RZFlexItem {
   nscoord minHeight, maxHeight;  // border-box
 
   float grow;
+  float shrink;
+  PRUint8 align;        // align-self, or the container's align-items
   nscoord base;         // flex base size (border-box, main axis)
+  nscoord basis;        // flex-basis as a border-box size, -1 if auto
   nscoord floor;        // smallest size shrinking may give
   nscoord size;         // used main size
   PRBool frozen;
@@ -287,29 +290,33 @@ static void RZFlexLine(RZFlexItem** aItems, PRInt32 aCount, nscoord aSpace)
   for (i = 0; i < aCount; ++i) {
     RZFlexItem* item = aItems[i];
     item->size = item->base;
-    item->frozen = growing ? item->grow <= 0.0f : item->base <= item->floor;
+    item->frozen = growing ? item->grow <= 0.0f
+      : item->shrink <= 0.0f || item->base <= item->floor;
   }
 
   for (PRInt32 pass = 0; pass <= aCount; ++pass) {
     nscoord free = aSpace;
     float weights = 0.0f;
+    float factors = 0.0f;
     for (i = 0; i < aCount; ++i) {
       RZFlexItem* item = aItems[i];
       free -= item->frozen ? item->size : item->base;
-      if (!item->frozen)
-        weights += growing ? item->grow : float(item->base);
+      if (!item->frozen) {
+        weights += growing ? item->grow : float(item->base) * item->shrink;
+        factors += growing ? item->grow : item->shrink;
+      }
     }
     if (weights <= 0.0f || (growing ? free <= 0 : free >= 0))
       return;
-    // a sum of grow factors below 1 takes only that part of the space
-    float total = growing && weights < 1.0f ? 1.0f : weights;
+    // a sum of factors below 1 takes only that part of the space
+    float total = factors < 1.0f ? weights / factors : weights;
 
     PRBool clamped = PR_FALSE;
     for (i = 0; i < aCount; ++i) {
       RZFlexItem* item = aItems[i];
       if (item->frozen)
         continue;
-      float weight = growing ? item->grow : float(item->base);
+      float weight = growing ? item->grow : float(item->base) * item->shrink;
       nscoord size = item->base + NSToCoordRound(float(free) * weight / total);
       nscoord limited = growing ? RZClamp(size, 0, item->maxWidth)
                                 : PR_MAX(size, item->floor);
@@ -436,6 +443,25 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
     float flex = item.frame->GetStyleXUL()->mBoxFlex;
     item.grow = flex >= NS_STYLE_BOX_FLEX_ZERO_BASIS
       ? flex - NS_STYLE_BOX_FLEX_ZERO_BASIS : flex;
+    item.shrink = item.frame->GetStyleXUL()->mBoxShrink;
+    {
+      const nsStyleCoord& basis = item.frame->GetStyleXUL()->mBoxBasis;
+      nscoord against = column ? height : width;
+      item.basis = -1;
+      if (basis.GetUnit() == eStyleUnit_Coord)
+        item.basis = basis.GetCoordValue();
+      else if (basis.GetUnit() == eStyleUnit_Percent &&
+               against != NS_UNCONSTRAINEDSIZE)
+        item.basis = NSToCoordRound(float(against) * basis.GetPercentValue());
+      if (item.basis >= 0 &&
+          item.frame->GetStylePosition()->mBoxSizing !=
+            NS_STYLE_BOX_SIZING_BORDER)
+        item.basis += column ? item.bp.top + item.bp.bottom
+                             : item.bp.left + item.bp.right;
+    }
+    item.align = item.frame->GetStyleXUL()->mBoxAlignSelf;
+    if (item.align == NS_STYLE_BOX_ALIGN_AUTO)
+      item.align = style->mBoxAlign;
     sorted[n] = &item;
     ++n;
   }
@@ -473,6 +499,8 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
         // the basis itself is needed.
         item.base = wrap && item.grow > 1.0f
           ? NSToCoordRound(float(width) * item.grow / 100.0f) : 0;
+      else if (item.basis >= 0)
+        item.base = item.basis;
       else if (item.hasWidth)
         item.base = item.cssWidth;
       else
@@ -547,13 +575,13 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
           if (space > 0)
             top += item.autoTop ? (item.autoBottom ? space / 2 : space) : 0;
         }
-        else if (style->mBoxAlign == NS_STYLE_BOX_ALIGN_CENTER) {
+        else if (item.align == NS_STYLE_BOX_ALIGN_CENTER) {
           top += space / 2;
         }
-        else if (style->mBoxAlign == NS_STYLE_BOX_ALIGN_END) {
+        else if (item.align == NS_STYLE_BOX_ALIGN_END) {
           top += space;
         }
-        else if (style->mBoxAlign == NS_STYLE_BOX_ALIGN_STRETCH &&
+        else if (item.align == NS_STYLE_BOX_ALIGN_STRETCH &&
                  !item.hasHeight && !item.replaced && space > 0) {
           nscoord stretched = RZClamp(item.used.height + space,
                                       item.minHeight, item.maxHeight);
@@ -585,11 +613,11 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
   }
   else {
     PRBool shrinkWrap = width == NS_UNCONSTRAINEDSIZE;
-    PRBool stretch = style->mBoxAlign == NS_STYLE_BOX_ALIGN_STRETCH;
     contentWidth = shrinkWrap ? 0 : width;
     for (i = 0; i < n; ++i) {
       RZFlexItem& item = *sorted[i];
-      PRBool fits = stretch && !item.autoLeft && !item.autoRight &&
+      PRBool fits = item.align == NS_STYLE_BOX_ALIGN_STRETCH &&
+                    !item.autoLeft && !item.autoRight &&
                     !item.replaced && !shrinkWrap;
       if (aMetrics.mComputeMEW || shrinkWrap || (!item.hasWidth && !fits)) {
         RZIntrinsic* intrinsic = Measure(aPresContext, aReflowState, item);
@@ -619,7 +647,8 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
       else if (item.replaced) {
         itemWidth = NS_UNCONSTRAINEDSIZE;
       }
-      else if (stretch && !item.autoLeft && !item.autoRight) {
+      else if (item.align == NS_STYLE_BOX_ALIGN_STRETCH &&
+               !item.autoLeft && !item.autoRight) {
         itemWidth = room;
       }
       else {
@@ -634,6 +663,18 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
       ReflowItem(aPresContext, aReflowState, item,
                  itemWidth == NS_UNCONSTRAINEDSIZE ? room : itemWidth,
                  itemWidth, NS_UNCONSTRAINEDSIZE, nsnull);
+      if (item.basis >= 0) {
+        // The basis replaces the height, but only scroll containers may
+        // start out lower than their content.
+        nscoord wanted = item.basis;
+        if (!item.hasHeight &&
+            !item.frame->GetStyleDisplay()->IsScrollableOverflow())
+          wanted = PR_MAX(wanted, item.used.height);
+        wanted = RZClamp(wanted, item.minHeight, item.maxHeight);
+        if (wanted != item.used.height)
+          ReflowItem(aPresContext, aReflowState, item, item.used.width,
+                     item.size, wanted, nsnull);
+      }
       used += item.used.height + item.MarginHeight();
       growSum += item.grow;
       autoMargins += (item.autoTop ? 1 : 0) + (item.autoBottom ? 1 : 0);
@@ -661,15 +702,36 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
       free -= handed;
     }
     else if (free < 0 && height != NS_UNCONSTRAINEDSIZE) {
-      // only scroll containers can be made smaller than their content
-      for (i = 0; i < n && free < 0; ++i) {
-        RZFlexItem& item = *sorted[i];
-        if (!item.frame->GetStyleDisplay()->IsScrollableOverflow())
-          continue;
-        nscoord smaller = PR_MAX(item.minHeight, item.used.height + free);
-        free += item.used.height - smaller;
-        ReflowItem(aPresContext, aReflowState, item, item.used.width,
-                   item.size, smaller, nsnull);
+      // Only scroll containers and empty items can be made smaller than
+      // their content.  item.size is their width here, so keep it aside.
+      nscoord* widths = new nscoord[n];
+      if (widths) {
+        nscoord margins = 0;
+        for (i = 0; i < n; ++i) {
+          RZFlexItem& item = *sorted[i];
+          widths[i] = item.size;
+          margins += item.MarginHeight();
+          item.base = item.used.height;
+          PRBool shrinkable =
+            item.frame->GetStyleDisplay()->IsScrollableOverflow() ||
+            !item.frame->GetFirstChild(nsnull);
+          item.floor = shrinkable
+            ? PR_MAX(item.minHeight, item.bp.top + item.bp.bottom)
+            : item.base;
+          item.grow = 0.0f;
+        }
+        RZFlexLine(sorted, n, mainSize - margins);
+        free = mainSize - margins;
+        for (i = 0; i < n; ++i) {
+          RZFlexItem& item = *sorted[i];
+          nscoord smaller = item.size;
+          item.size = widths[i];
+          if (smaller < item.used.height)
+            ReflowItem(aPresContext, aReflowState, item, item.used.width,
+                       item.size, smaller, nsnull);
+          free -= item.used.height;
+        }
+        delete[] widths;
       }
     }
 
@@ -688,10 +750,10 @@ nsFlexFrame::Reflow(nsPresContext*          aPresContext,
         if (space > 0 && item.autoLeft)
           x += item.autoRight ? space / 2 : space;
       }
-      else if (style->mBoxAlign == NS_STYLE_BOX_ALIGN_CENTER) {
+      else if (item.align == NS_STYLE_BOX_ALIGN_CENTER) {
         x += space / 2;
       }
-      else if (style->mBoxAlign == NS_STYLE_BOX_ALIGN_END) {
+      else if (item.align == NS_STYLE_BOX_ALIGN_END) {
         x += space;
       }
       if (item.autoTop)

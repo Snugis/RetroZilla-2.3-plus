@@ -459,6 +459,16 @@ CSS_PROP_XUL(-moz-box-flex, box_flex, MozBoxFlex, XUL, mBoxFlex, eCSSType_Value,
 CSS_PROP_XUL(-moz-box-orient, box_orient, MozBoxOrient, XUL, mBoxOrient, eCSSType_Value, kBoxOrientKTable) // XXX bug 3935
 CSS_PROP_XUL(-moz-box-pack, box_pack, MozBoxPack, XUL, mBoxPack, eCSSType_Value, kBoxPackKTable) // XXX bug 3935
 CSS_PROP_XUL(-moz-box-ordinal-group, box_ordinal_group, MozBoxOrdinalGroup, XUL, mBoxOrdinal, eCSSType_Value, nsnull)
+// flex-shrink, align-self, word-wrap and inset; left out of the DOM interface
+#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
+CSS_PROP_XUL(-x-rz-flex-shrink, box_shrink, BoxShrink, XUL, mBoxShrink, eCSSType_Value, nsnull)
+CSS_PROP_XUL(-x-rz-align-self, box_align_self, BoxAlignSelf, XUL, mBoxAlignSelf, eCSSType_Value, kAlignSelfKTable)
+CSS_PROP_TEXT(-x-rz-word-wrap, word_wrap, WordWrap, Text, mWordWrap, eCSSType_Value, kWordWrapKTable)
+CSS_PROP_SHORTHAND(inset, inset, Inset)
+CSS_PROP_XUL(-x-rz-flex-basis, box_basis, BoxBasis, XUL, mBoxBasis, eCSSType_Value, nsnull)
+// what "flex" sets besides the grow factor
+CSS_PROP_SHORTHAND(-x-rz-flex-rest, box_rest, BoxRest)
+#endif /* !defined (CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 
 #ifdef MOZ_SVG
 // XXX treat SVG's CSS Properties as internal for now.

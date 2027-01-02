@@ -122,14 +122,19 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   (`:first-child`, `:nth-child()`, …) is skipped while the frames of existing content are rebuilt,
   so a table cell whose child has an `::after` rule no longer rebuilds it forever
 * flexbox containers: `display: flex` has its own layout frame (`nsFlexFrame`) with
-  `flex-direction: row | column`, `flex` / `flex-grow`, `align-items`, `justify-content`, `order`,
-  auto margins, absolutely positioned children and `flex-wrap` / `flex-flow` for row containers.
-  Items shrink down to their content when the row is too narrow, `min-width` / `max-width` are
-  honoured, and a bare run of text becomes an item of its own. `display: inline-flex` and XUL
-  boxes still use the older box emulation. A percentage `flex-basis` given in the `flex` shorthand
-  with a positive grow factor sizes columns (an approximation). The `flex-shrink` and `flex-basis`
-  properties, other basis forms, `align-self`, `gap`, wrapping of columns and the `*-reverse`
-  directions are not supported; CSS grid is not supported
+  `flex-direction: row | column`, `flex` / `flex-grow` / `flex-shrink` / `flex-basis`,
+  `align-items`, `align-self`, `justify-content`, `order`, auto margins, absolutely positioned
+  children and `flex-wrap` / `flex-flow` for row containers. Items shrink down to their content
+  when the row is too narrow (in columns only empty and scrolling items shrink), `min-width` /
+  `max-width` are honoured, and a bare run of text becomes an item of its own.
+  `display: inline-flex` and XUL boxes still use the older box emulation. A percentage
+  `flex-basis` given in the `flex` shorthand with a positive grow factor sizes columns (an
+  approximation). `gap`, wrapping of columns and the `*-reverse` directions are not supported;
+  CSS grid is not supported
+* `inset`, `word-wrap: break-word` / `overflow-wrap` (a word too wide for its line is cut; the
+  minimum width of tables and floats stays that of the whole word) and `:focus-visible`
+  (treated like `:focus`, so it also shows after a mouse click). `element.style` has no
+  properties for these, `flex-shrink`, `flex-basis` or `align-self`; use `setProperty`
 * a block that uses `mask-image` (not supported) does not paint its background colour, so icon
   masks no longer show up as solid squares
 * a percentage `max-width` no longer shrinks images, or collapses blocks, while the containing

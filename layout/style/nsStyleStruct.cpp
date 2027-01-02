@@ -629,6 +629,9 @@ nsStyleXUL::nsStyleXUL()
   mBoxOrient = NS_STYLE_BOX_ORIENT_HORIZONTAL;
   mBoxPack   = NS_STYLE_BOX_PACK_START;
   mBoxOrdinal = 1;
+  mBoxShrink = 1.0f;
+  mBoxAlignSelf = NS_STYLE_BOX_ALIGN_AUTO;
+  mBoxBasis.SetAutoValue();
 }
 
 nsStyleXUL::~nsStyleXUL() 
@@ -647,7 +650,10 @@ nsChangeHint nsStyleXUL::CalcDifference(const nsStyleXUL& aOther) const
       mBoxFlex == aOther.mBoxFlex &&
       mBoxOrient == aOther.mBoxOrient &&
       mBoxPack == aOther.mBoxPack &&
-      mBoxOrdinal == aOther.mBoxOrdinal)
+      mBoxOrdinal == aOther.mBoxOrdinal &&
+      mBoxShrink == aOther.mBoxShrink &&
+      mBoxAlignSelf == aOther.mBoxAlignSelf &&
+      mBoxBasis == aOther.mBoxBasis)
     return NS_STYLE_HINT_NONE;
   if (mBoxOrdinal != aOther.mBoxOrdinal)
     return NS_STYLE_HINT_FRAMECHANGE;
@@ -1575,6 +1581,7 @@ nsStyleText::nsStyleText(void)
   mTextAlign = NS_STYLE_TEXT_ALIGN_DEFAULT;
   mTextTransform = NS_STYLE_TEXT_TRANSFORM_NONE;
   mWhiteSpace = NS_STYLE_WHITESPACE_NORMAL;
+  mWordWrap = NS_STYLE_WORD_WRAP_NORMAL;
 
   mLetterSpacing.SetNormalValue();
   mLineHeight.SetNormalValue();
@@ -1594,6 +1601,7 @@ nsChangeHint nsStyleText::CalcDifference(const nsStyleText& aOther) const
   if ((mTextAlign == aOther.mTextAlign) &&
       (mTextTransform == aOther.mTextTransform) &&
       (mWhiteSpace == aOther.mWhiteSpace) &&
+      (mWordWrap == aOther.mWordWrap) &&
       (mLetterSpacing == aOther.mLetterSpacing) &&
       (mLineHeight == aOther.mLineHeight) &&
       (mTextIndent == aOther.mTextIndent) &&

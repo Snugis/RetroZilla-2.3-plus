@@ -2387,6 +2387,18 @@ nsRuleNode::ComputeTextData(nsStyleStruct* aStartStruct,
     text->mWhiteSpace = parentText->mWhiteSpace;
   }
 
+  // word-wrap: enum, normal, inherit
+  if (eCSSUnit_Enumerated == textData.mWordWrap.GetUnit()) {
+    text->mWordWrap = textData.mWordWrap.GetIntValue();
+  }
+  else if (eCSSUnit_Normal == textData.mWordWrap.GetUnit()) {
+    text->mWordWrap = NS_STYLE_WORD_WRAP_NORMAL;
+  }
+  else if (eCSSUnit_Inherit == textData.mWordWrap.GetUnit()) {
+    inherited = PR_TRUE;
+    text->mWordWrap = parentText->mWordWrap;
+  }
+
   // word-spacing: normal, length, inherit
   SetCoord(textData.mWordSpacing, text->mWordSpacing, parentText->mWordSpacing,
            SETCOORD_LH | SETCOORD_NORMAL, aContext, mPresContext, inherited);
@@ -4670,6 +4682,28 @@ nsRuleNode::ComputeXULData(nsStyleStruct* aStartStruct,
   // box-ordinal-group: integer
   if (eCSSUnit_Integer == xulData.mBoxOrdinal.GetUnit()) {
     xul->mBoxOrdinal = xulData.mBoxOrdinal.GetIntValue();
+  }
+
+  // flex-shrink: factor, inherit
+  if (eCSSUnit_Number == xulData.mBoxShrink.GetUnit()) {
+    xul->mBoxShrink = xulData.mBoxShrink.GetFloatValue();
+  }
+  else if (eCSSUnit_Inherit == xulData.mBoxShrink.GetUnit()) {
+    inherited = PR_TRUE;
+    xul->mBoxShrink = parentXUL->mBoxShrink;
+  }
+
+  // flex-basis: length, percent, auto, inherit
+  SetCoord(xulData.mBoxBasis, xul->mBoxBasis, parentXUL->mBoxBasis,
+           SETCOORD_LPAH, aContext, mPresContext, inherited);
+
+  // align-self: enum, inherit
+  if (eCSSUnit_Enumerated == xulData.mBoxAlignSelf.GetUnit()) {
+    xul->mBoxAlignSelf = xulData.mBoxAlignSelf.GetIntValue();
+  }
+  else if (eCSSUnit_Inherit == xulData.mBoxAlignSelf.GetUnit()) {
+    inherited = PR_TRUE;
+    xul->mBoxAlignSelf = parentXUL->mBoxAlignSelf;
   }
 
   if (inherited)

@@ -5204,7 +5204,7 @@ nsTextFrame::MeasureText(nsPresContext*          aPresContext,
   if (hints & NS_RENDERING_HINT_FAST_MEASURE) {
     measureTextRuns = !aTextData.mComputeMaxWordWidth && !aTs.mPreformatted &&
                       !aTs.mSmallCaps && !aTs.mWordSpacing && !aTs.mLetterSpacing &&
-                      aTextData.mWrapping;
+                      aTextData.mWrapping && !aTs.mText->mWordWrap;
   }
   // Don't measure text runs with letter spacing active, it doesn't work
   // it also doesn't work if we are not word-wrapping (bug 42832)
@@ -5469,6 +5469,58 @@ nsTextFrame::MeasureText(nsPresContext*          aPresContext,
             }
           }
           lastWordDimensions = dimensions;
+
+          // word-wrap: break-word.  A word that is alone on its line and
+          // still too wide is cut after the last character that fits.  Its
+          // full width stays the minimum width of the containing block.
+          if (aTs.mText->mWordWrap == NS_STYLE_WORD_WRAP_BREAK_WORD &&
+              aTextData.mWrapping && 0 == aTextData.mX &&
+              !aTextData.mCanBreakBefore && !justDidFirstLetter &&
+              !aTs.mSmallCaps && wordLen > 1 && wordLen == contentLen &&
+              dimensions.width > maxWidth
+#ifdef IBMBIDI
+              && !nextBidi
+#endif
+              ) {
+            PRInt32 fits = 1, over = wordLen;
+            nsTextDimensions part;
+            while (over - fits > 1) {
+              PRInt32 half = (fits + over) / 2;
+              if (aTx.TransformedTextIsAscii()) {
+                aReflowState.rendContext->GetTextDimensions(bp1, half, part);
+              } else {
+                aReflowState.rendContext->GetTextDimensions(bp2, half, part);
+              }
+              if (part.width + aTs.mLetterSpacing * half <= maxWidth)
+                fits = half;
+              else
+                over = half;
+            }
+            // keep surrogate pairs together
+            if (!aTx.TransformedTextIsAscii() && fits > 1 &&
+                (bp2[fits] & 0xFC00) == 0xDC00)
+              --fits;
+            if (aTx.TransformedTextIsAscii()) {
+              aReflowState.rendContext->GetTextDimensions(bp1, fits, part);
+            } else {
+              aReflowState.rendContext->GetTextDimensions(bp2, fits, part);
+            }
+            aTextData.mX = part.width + aTs.mLetterSpacing * fits;
+            if (dimensions.width > aTextData.mMaxWordWidth) {
+              aTextData.mMaxWordWidth = dimensions.width;
+            }
+            if (aTextData.mAscent < part.ascent) {
+              aTextData.mAscent = part.ascent;
+            }
+            if (aTextData.mDescent < part.descent) {
+              aTextData.mDescent = part.descent;
+            }
+            column += fits;
+            endsInWhitespace = PR_FALSE;
+            prevOffset = aTextData.mOffset;
+            aTextData.mOffset += fits;
+            break;
+          }
 
           // See if there is room for the text
           if ((0 != aTextData.mX) && aTextData.mWrapping && (aTextData.mX + dimensions.width > maxWidth)) {

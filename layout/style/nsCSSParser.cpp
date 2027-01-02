@@ -3428,6 +3428,9 @@ CSSParserImpl::ParsePseudoSelector(PRInt32&       aDataMask,
   buffer.Append(PRUnichar(':'));
   buffer.Append(mToken.mIdent);
   ToLowerCase(buffer);
+  // there is no separate keyboard-focus state here
+  if (!parsingPseudoElement && buffer.EqualsLiteral(":focus-visible"))
+    buffer.AssignLiteral(":focus");
   nsCOMPtr<nsIAtom> pseudo = do_GetAtom(buffer);
 
   if (!parsingPseudoElement && eCSSToken_Function == mToken.mType &&
@@ -4380,12 +4383,15 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
     OUTPUT_ERROR();
     return PR_FALSE;
   }
+  // "flex" also sets flex-shrink and flex-basis, which travel the same way
+  if (1 == flexHook)
+    secondID = eCSSProperty_box_rest;
   PRBool parsed;
-  if (eCSSProperty_UNKNOWN != secondID) {
-    parsed = ParseLogicalPair(aErrorCode, pairPadding, pairBlock);
-  }
-  else if (1 == flexHook) {
+  if (1 == flexHook) {
     parsed = ParseFlex(aErrorCode);
+  }
+  else if (eCSSProperty_UNKNOWN != secondID) {
+    parsed = ParseLogicalPair(aErrorCode, pairPadding, pairBlock);
   }
   else if (2 == flexHook) {
     parsed = ParseOrder(aErrorCode);
@@ -5402,6 +5408,16 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
     return ParseBorderRadius(aErrorCode);
   case eCSSProperty__moz_outline_radius:
     return ParseOutlineRadius(aErrorCode);
+  case eCSSProperty_box_rest:
+    return PR_FALSE;   // only set through "flex"
+  case eCSSProperty_inset: {
+    static const nsCSSProperty kInsetIDs[] = {
+      eCSSProperty_top, eCSSProperty_right,
+      eCSSProperty_bottom, eCSSProperty_left
+    };
+    return ParseBoxProperties(aErrorCode, mTempData.mPosition.mOffset,
+                              kInsetIDs);
+  }
   case eCSSProperty_clip:
     return ParseRect(mTempData.mDisplay.mClip, aErrorCode,
                      eCSSProperty_clip);
@@ -5564,6 +5580,8 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_cursor:
   case eCSSProperty_font:
   case eCSSProperty_image_region:
+  case eCSSProperty_inset:
+  case eCSSProperty_box_rest:
   case eCSSProperty_list_style:
   case eCSSProperty_margin:
   case eCSSProperty_margin_end:
@@ -5690,6 +5708,16 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
                         nsCSSProps::kBoxPackKTable);
   case eCSSProperty_box_ordinal_group:
     return ParseVariant(aErrorCode, aValue, VARIANT_INTEGER, nsnull);
+  case eCSSProperty_box_shrink:
+    return ParsePositiveVariant(aErrorCode, aValue, VARIANT_HN, nsnull);
+  case eCSSProperty_box_basis:
+    return ParsePositiveVariant(aErrorCode, aValue, VARIANT_AHLP, nsnull);
+  case eCSSProperty_box_align_self:
+    return ParseVariant(aErrorCode, aValue, VARIANT_HK,
+                        nsCSSProps::kAlignSelfKTable);
+  case eCSSProperty_word_wrap:
+    return ParseVariant(aErrorCode, aValue, VARIANT_HMK,
+                        nsCSSProps::kWordWrapKTable);
 #ifdef MOZ_SVG
   case eCSSProperty_clip_path:
     return ParseVariant(aErrorCode, aValue, VARIANT_HUO, nsnull);
@@ -6991,11 +7019,15 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
   }
 
   float grow;
+  float shrink = 1.0f;
+  PRBool sawShrink = PR_FALSE;
   float basis = -1.0f;   // percentage flex-basis as a fraction, if given
+  nsCSSValue basisValue(eCSSUnit_Auto);   // flex-basis as written
   if (eCSSToken_Ident == mToken.mType) {
     nsCSSKeyword keyword = nsCSSKeywords::LookupKeyword(mToken.mIdent);
     if (eCSSKeyword_none == keyword) {
       grow = 0.0f;
+      shrink = 0.0f;
     }
     else if (eCSSKeyword_auto == keyword) {
       grow = 1.0f;
@@ -7017,16 +7049,23 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
            eCSSToken_Percentage == mToken.mType) {
     // a flex-basis on its own, e.g. "flex: 100px"
     grow = 1.0f;
-    if (eCSSToken_Percentage == mToken.mType)
+    if (eCSSToken_Percentage == mToken.mType) {
       basis = mToken.mNumber;
+      basisValue.SetPercentValue(basis);
+    }
+    else {
+      UngetToken();
+      if (!ParseVariant(aErrorCode, basisValue, VARIANT_LENGTH, nsnull))
+        return PR_FALSE;
+    }
   }
   else {
     UngetToken();
     return PR_FALSE;
   }
 
-  // The rest of the value is flex-shrink, which the box layout does not have,
-  // and flex-basis, of which only percentages are used (see below).
+  // The rest of the value is flex-shrink, which only display:flex uses, and
+  // flex-basis, of which only percentages are used (see below).
   for (;;) {
     if (!GetToken(aErrorCode, PR_TRUE)) {
       break;
@@ -7036,20 +7075,30 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
         UngetToken();
         return PR_FALSE;
       }
+      // the number right after the grow factor is the shrink factor
+      if (!sawShrink) {
+        shrink = mToken.mNumber;
+        sawShrink = PR_TRUE;
+      }
       continue;
     }
     if (eCSSToken_Percentage == mToken.mType) {
       basis = mToken.mNumber;
+      basisValue.SetPercentValue(basis);
       continue;
     }
     if (eCSSToken_Dimension == mToken.mType) {
       basis = -1.0f;
+      UngetToken();
+      if (!ParseVariant(aErrorCode, basisValue, VARIANT_LENGTH, nsnull))
+        return PR_FALSE;
       continue;
     }
     if (eCSSToken_Ident == mToken.mType) {
       nsCSSKeyword keyword = nsCSSKeywords::LookupKeyword(mToken.mIdent);
       if (eCSSKeyword_auto == keyword || eCSSKeyword_content == keyword) {
         basis = -1.0f;
+        basisValue.SetAutoValue();
         continue;
       }
     }
@@ -7069,6 +7118,8 @@ PRBool CSSParserImpl::ParseFlex(nsresult& aErrorCode)
     grow = NS_STYLE_BOX_FLEX_ZERO_BASIS + weight;
   }
   AppendValue(eCSSProperty_box_flex, nsCSSValue(grow, eCSSUnit_Number));
+  AppendValue(eCSSProperty_box_shrink, nsCSSValue(shrink, eCSSUnit_Number));
+  AppendValue(eCSSProperty_box_basis, basisValue);
   return PR_TRUE;
 }
 
@@ -7703,8 +7754,10 @@ static PRBool RZNameToProps(const nsString& aName, nsCSSProperty& aProp,
   aProp = nsCSSProps::LookupProperty(aName);
   if (eCSSProperty_UNKNOWN != aProp)
     return PR_TRUE;
-  if (aName.EqualsLiteral("flex"))
+  if (aName.EqualsLiteral("flex")) {
     aProp = eCSSProperty_box_flex;
+    aProp2 = eCSSProperty_box_rest;
+  }
   else if (aName.EqualsLiteral("order"))
     aProp = eCSSProperty_box_ordinal_group;
   else if (aName.EqualsLiteral("flex-wrap") ||

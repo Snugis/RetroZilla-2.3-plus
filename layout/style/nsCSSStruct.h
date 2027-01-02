@@ -147,6 +147,7 @@ struct nsCSSText : public nsCSSStruct  {
   nsCSSValue mUnicodeBidi;  // NEW
   nsCSSValue mLineHeight;
   nsCSSValue mWhiteSpace;
+  nsCSSValue mWordWrap;
 };
 
 struct nsRuleDataText : public nsCSSText {
@@ -543,6 +544,9 @@ struct nsCSSXUL : public nsCSSStruct  {
   nsCSSValue  mBoxAlign;
   nsCSSValue  mBoxDirection;
   nsCSSValue  mBoxFlex;
+  nsCSSValue  mBoxShrink;
+  nsCSSValue  mBoxBasis;
+  nsCSSValue  mBoxAlignSelf;
   nsCSSValue  mBoxOrient;
   nsCSSValue  mBoxPack;
   nsCSSValue  mBoxOrdinal;

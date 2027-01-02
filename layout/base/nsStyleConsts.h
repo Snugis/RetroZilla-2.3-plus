@@ -107,6 +107,7 @@
 #define NS_STYLE_BOX_ALIGN_CENTER      2
 #define NS_STYLE_BOX_ALIGN_BASELINE    3
 #define NS_STYLE_BOX_ALIGN_END         4
+#define NS_STYLE_BOX_ALIGN_AUTO        5   // align-self only
 
 // box-pack
 #define NS_STYLE_BOX_PACK_START        0
@@ -579,6 +580,10 @@
 #define NS_STYLE_WHITESPACE_PRE                 1
 #define NS_STYLE_WHITESPACE_NOWRAP              2
 #define NS_STYLE_WHITESPACE_PRE_WRAP            3
+
+// word-wrap / overflow-wrap
+#define NS_STYLE_WORD_WRAP_NORMAL               0
+#define NS_STYLE_WORD_WRAP_BREAK_WORD           1
 
 // See nsStyleText
 #define NS_STYLE_UNICODE_BIDI_NORMAL            0

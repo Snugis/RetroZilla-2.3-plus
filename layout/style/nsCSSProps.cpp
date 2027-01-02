@@ -133,6 +133,11 @@ static const CSSPropertyAlias gAliases[] = {
   // "flex-direction" and "order" need more than an alias and are handled in
   // nsCSSParser).
   { "flex-grow", eCSSProperty_box_flex },
+  { "flex-shrink", eCSSProperty_box_shrink },
+  { "flex-basis", eCSSProperty_box_basis },
+  { "align-self", eCSSProperty_box_align_self },
+  { "word-wrap", eCSSProperty_word_wrap },
+  { "overflow-wrap", eCSSProperty_word_wrap },
   { "align-items", eCSSProperty_box_align },
   { "justify-content", eCSSProperty_box_pack },
   // CSS logical properties, for horizontal left-to-right text.  The inline
@@ -1020,6 +1025,25 @@ const PRInt32 nsCSSProps::kBoxAlignKTable[] = {
   eCSSKeyword_UNKNOWN,-1
 };
 
+const PRInt32 nsCSSProps::kAlignSelfKTable[] = {
+  eCSSKeyword_auto,     NS_STYLE_BOX_ALIGN_AUTO,
+  eCSSKeyword_stretch,  NS_STYLE_BOX_ALIGN_STRETCH,
+  eCSSKeyword_start,    NS_STYLE_BOX_ALIGN_START,
+  eCSSKeyword_flex_start, NS_STYLE_BOX_ALIGN_START,
+  eCSSKeyword_center,   NS_STYLE_BOX_ALIGN_CENTER,
+  eCSSKeyword_baseline, NS_STYLE_BOX_ALIGN_BASELINE,
+  eCSSKeyword_end,      NS_STYLE_BOX_ALIGN_END,
+  eCSSKeyword_flex_end, NS_STYLE_BOX_ALIGN_END,
+  eCSSKeyword_UNKNOWN,-1
+};
+
+const PRInt32 nsCSSProps::kWordWrapKTable[] = {
+  eCSSKeyword_normal,     NS_STYLE_WORD_WRAP_NORMAL,
+  eCSSKeyword_break_word, NS_STYLE_WORD_WRAP_BREAK_WORD,
+  eCSSKeyword_anywhere,   NS_STYLE_WORD_WRAP_BREAK_WORD,
+  eCSSKeyword_UNKNOWN,-1
+};
+
 const PRInt32 nsCSSProps::kBoxDirectionKTable[] = {
   eCSSKeyword_normal,  NS_STYLE_BOX_DIRECTION_NORMAL,
   eCSSKeyword_reverse,   NS_STYLE_BOX_DIRECTION_REVERSE,
@@ -1284,6 +1308,20 @@ static const nsCSSProperty gMozOutlineRadiusSubpropTable[] = {
   eCSSProperty__moz_outline_radius_topRight,
   eCSSProperty__moz_outline_radius_bottomRight,
   eCSSProperty__moz_outline_radius_bottomLeft,
+  eCSSProperty_UNKNOWN
+};
+
+static const nsCSSProperty gBoxRestSubpropTable[] = {
+  eCSSProperty_box_shrink,
+  eCSSProperty_box_basis,
+  eCSSProperty_UNKNOWN
+};
+
+static const nsCSSProperty gInsetSubpropTable[] = {
+  eCSSProperty_top,
+  eCSSProperty_right,
+  eCSSProperty_bottom,
+  eCSSProperty_left,
   eCSSProperty_UNKNOWN
 };
 
