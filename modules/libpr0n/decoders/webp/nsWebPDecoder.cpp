@@ -18,7 +18,7 @@
 #define WEBP_MAX_FILE_SIZE  (64 * 1024 * 1024)
 #define WEBP_MAX_PIXELS     (32 * 1024 * 1024)
 // All frames of an animation stay in memory. Above this, show only the first.
-#define WEBP_MAX_ANIM_PIXELS  (16 * 1024 * 1024)
+#define WEBP_MAX_ANIM_PIXELS  (4 * 1024 * 1024)
 // As for GIF: very short frame durations are meant as "no particular speed".
 #define WEBP_MIN_DURATION   10
 #define WEBP_DEFAULT_DURATION 100
