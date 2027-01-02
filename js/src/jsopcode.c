@@ -1262,6 +1262,35 @@ DecompileDestructuringLHS(SprintStack *ss, jsbytecode *pc, jsbytecode *endpc,
  * At any point, if pc is equal to endpc and would otherwise advance, we stop
  * immediately and return endpc.
  */
+/* Decompile the expression skipped by the JSOP_DEFVALUE at *pcp. */
+static char *
+DecompileDefault(SprintStack *ss, jsbytecode **pcp)
+{
+    jsbytecode *pc = *pcp;
+    ptrdiff_t jmp;
+    uintN oplen;
+    ptrdiff_t mark;
+    char *copy;
+
+    if (*pc == JSOP_DEFVALUEX) {
+        jmp = GET_JUMPX_OFFSET(pc);
+        oplen = JSOP_DEFVALUEX_LENGTH;
+    } else {
+        jmp = GET_JUMP_OFFSET(pc);
+        oplen = JSOP_DEFVALUE_LENGTH;
+    }
+    /* The caller is in the middle of a string: leave no gap behind. */
+    mark = ss->sprinter.offset;
+    if (!Decompile(ss, pc + oplen, jmp - oplen))
+        return NULL;
+    copy = JS_strdup(ss->sprinter.context, PopStr(ss, JSOP_NOP));
+    ss->sprinter.offset = mark;
+    if (mark >= 0)
+        *OFF2STR(&ss->sprinter, mark) = '\0';
+    *pcp = pc + jmp;
+    return copy;
+}
+
 static jsbytecode *
 DecompileDestructuring(SprintStack *ss, jsbytecode *pc, jsbytecode *endpc)
 {
@@ -1279,7 +1308,8 @@ DecompileDestructuring(SprintStack *ss, jsbytecode *pc, jsbytecode *endpc)
     JSAtom *atom;
     jssrcnote *sn;
     JSString *str;
-    JSBool hole;
+    JSBool hole, ok;
+    char *dflt;
 
     LOCAL_ASSERT(*pc == JSOP_DUP);
     pc += JSOP_DUP_LENGTH;
@@ -1402,12 +1432,26 @@ DecompileDestructuring(SprintStack *ss, jsbytecode *pc, jsbytecode *endpc)
         if (pc == endpc)
             return pc;
 
+        /* "pattern = value": decompile the default, then the target. */
+        dflt = NULL;
+        if (*pc == JSOP_DEFVALUE || *pc == JSOP_DEFVALUEX) {
+            dflt = DecompileDefault(ss, &pc);
+            if (!dflt)
+                return NULL;
+        }
+
         /*
          * Decompile the left-hand side expression whose bytecode starts at pc
          * and continues for a bounded number of bytecodes or stack operations
          * (and which in any event stops before endpc).
          */
         pc = DecompileDestructuringLHS(ss, pc, endpc, &hole);
+        if (dflt) {
+            ok = pc && Sprint(&ss->sprinter, " = %s", dflt) >= 0;
+            JS_free(cx, dflt);
+            if (!ok)
+                return NULL;
+        }
         if (!pc)
             return NULL;
         if (pc == endpc || *pc != JSOP_DUP)
@@ -2503,6 +2547,7 @@ Decompile(SprintStack *ss, jsbytecode *pc, intN nb)
                        : SprintCString(&ss->sprinter, js_yield_str);
                 break;
 
+              case JSOP_FRESHBLOCK:
               case JSOP_ASYNC:
                 todo = -2;
                 break;
@@ -4454,6 +4499,10 @@ js_DecompileFunctionBody(JSPrinter *jp, JSFunction *fun)
 JSBool
 js_DecompileFunction(JSPrinter *jp, JSFunction *fun)
 {
+#ifdef JS_HAS_DESTRUCTURING
+    jsbytecode **segs = NULL, *resume = NULL;
+    uintN nsegs = 0;
+#endif
     JSContext *cx;
     uintN i, nargs, indent;
     void *mark;
@@ -4490,6 +4539,7 @@ js_DecompileFunction(JSPrinter *jp, JSFunction *fun)
 #ifdef JS_HAS_DESTRUCTURING
         SprintStack ss;
         JSScript *oldscript;
+        jsbytecode *seg;
 #endif
 
         /*
@@ -4513,6 +4563,15 @@ js_DecompileFunction(JSPrinter *jp, JSFunction *fun)
         }
 
         memset(params, 0, paramsize);
+#ifdef JS_HAS_DESTRUCTURING
+        if (nargs != 0) {
+            /* Not from tempPool: used after the release below. */
+            segs = (jsbytecode **)
+                   JS_malloc(cx, 2 * nargs * sizeof(jsbytecode *));
+            if (!segs)
+                return JS_FALSE;
+        }
+#endif
         scope = OBJ_SCOPE(fun->object);
         for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent) {
             if (sprop->getter != js_GetArgument)
@@ -4550,14 +4609,34 @@ js_DecompileFunction(JSPrinter *jp, JSFunction *fun)
                 ptrdiff_t todo;
                 const char *lval;
 
-                LOCAL_ASSERT(*pc == JSOP_GETARG);
-                pc += JSOP_GETARG_LENGTH;
-                LOCAL_ASSERT(*pc == JSOP_DUP);
+                char *dflt = NULL;
+
+                /*
+                 * "a = 1" checks of earlier parameters may come before the
+                 * pattern: find it and remember where it is, for the body.
+                 */
+                for (seg = pc; seg < endpc; seg += js_CodeSpec[*seg].length) {
+                    if (*seg == JSOP_GETARG && GET_ARGNO(seg) == i)
+                        break;
+                    LOCAL_ASSERT(js_CodeSpec[*seg].length > 0);
+                }
+                LOCAL_ASSERT(seg < endpc);
+                resume = (nsegs == 0) ? pc : resume;
+                segs[2 * nsegs] = seg;
+                pc = seg + JSOP_GETARG_LENGTH;
                 if (!ss.printer) {
                     ok = InitSprintStack(cx, &ss, jp, fun->u.i.script->depth);
                     if (!ok)
                         break;
                 }
+                if (*pc == JSOP_DEFVALUE || *pc == JSOP_DEFVALUEX) {
+                    dflt = DecompileDefault(&ss, &pc);
+                    if (!dflt) {
+                        ok = JS_FALSE;
+                        break;
+                    }
+                }
+                LOCAL_ASSERT(*pc == JSOP_DUP);
                 pc = DecompileDestructuring(&ss, pc, endpc);
                 if (!pc) {
                     ok = JS_FALSE;
@@ -4565,8 +4644,14 @@ js_DecompileFunction(JSPrinter *jp, JSFunction *fun)
                 }
                 LOCAL_ASSERT(*pc == JSOP_POP);
                 pc += JSOP_POP_LENGTH;
+                segs[2 * nsegs + 1] = pc;
+                nsegs++;
                 lval = PopStr(&ss, JSOP_NOP);
                 todo = SprintCString(&jp->sprinter, lval);
+                if (todo >= 0 && dflt)
+                    todo = Sprint(&jp->sprinter, " = %s", dflt);
+                if (dflt)
+                    JS_free(cx, dflt);
                 if (todo < 0) {
                     ok = JS_FALSE;
                     break;
@@ -4588,8 +4673,13 @@ js_DecompileFunction(JSPrinter *jp, JSFunction *fun)
         jp->scope = oldscope;
 #endif
         JS_ARENA_RELEASE(&cx->tempPool, mark);
-        if (!ok)
+        if (!ok) {
+#ifdef JS_HAS_DESTRUCTURING
+            if (segs)
+                JS_free(cx, segs);
+#endif
             return JS_FALSE;
+        }
 #ifdef __GNUC__
     } else {
         scope = NULL;
@@ -4603,9 +4693,28 @@ js_DecompileFunction(JSPrinter *jp, JSFunction *fun)
     if (FUN_INTERPRETED(fun) && fun->object) {
         oldscope = jp->scope;
         jp->scope = scope;
+        ok = JS_TRUE;
+#ifdef JS_HAS_DESTRUCTURING
+        /* Print what lies between the parameter patterns. */
+        if (nsegs != 0) {
+            for (i = 0; ok && i < nsegs; i++) {
+                if (segs[2 * i] > resume) {
+                    ok = js_DecompileCode(jp, fun->u.i.script, resume,
+                                          (uintN)(segs[2 * i] - resume), 0);
+                }
+                resume = segs[2 * i + 1];
+            }
+            pc = resume;
+        }
+#endif
         len = fun->u.i.script->code + fun->u.i.script->length - pc;
-        ok = js_DecompileCode(jp, fun->u.i.script, pc, (uintN)len, 0);
+        if (ok)
+            ok = js_DecompileCode(jp, fun->u.i.script, pc, (uintN)len, 0);
         jp->scope = oldscope;
+#ifdef JS_HAS_DESTRUCTURING
+        if (segs)
+            JS_free(cx, segs);
+#endif
         if (!ok) {
             jp->indent = indent;
             return JS_FALSE;

@@ -880,6 +880,13 @@ struct BindData {
     } u;
 };
 
+#if JS_HAS_DESTRUCTURING
+static JSBool
+CheckDestructuring(JSContext *cx, BindData *data,
+                   JSParseNode *left, JSParseNode *right,
+                   JSTreeContext *tc);
+#endif
+
 /*
  * Given BindData *data and JSREPORT_* flags, expand to the second and third
  * actual parameters to js_ReportCompileErrorNumber.  Prefer reporting via pn
@@ -1147,18 +1154,33 @@ WrapBodyWithPrologue(JSContext *cx, JSTokenStream *ts, JSParseNode *body,
         body = block;
     }
 
-    item = NewParseNode(cx, ts, PN_UNARY, tc);
-    if (!item)
-        return NULL;
+    /*
+     * One statement per item of the comma list: the decompiler looks for the
+     * parameter patterns one by one, between the default value checks.
+     */
+    {
+        JSParseNode *kid, *next, **link;
 
-    item->pn_type = TOK_SEMI;
-    item->pn_pos.begin = item->pn_pos.end = body->pn_pos.begin;
-    item->pn_kid = list;
-    item->pn_next = body->pn_head;
-    body->pn_head = item;
-    if (body->pn_tail == &body->pn_head)
-        body->pn_tail = &item->pn_next;
-    ++body->pn_count;
+        JS_ASSERT(list->pn_arity == PN_LIST);
+        link = &body->pn_head;
+        for (kid = list->pn_head; kid; kid = next) {
+            next = kid->pn_next;
+            kid->pn_next = NULL;
+
+            item = NewParseNode(cx, ts, PN_UNARY, tc);
+            if (!item)
+                return NULL;
+            item->pn_type = TOK_SEMI;
+            item->pn_pos.begin = item->pn_pos.end = body->pn_pos.begin;
+            item->pn_kid = kid;
+            item->pn_next = *link;
+            *link = item;
+            if (body->pn_tail == link)
+                body->pn_tail = &item->pn_next;
+            link = &item->pn_next;
+            ++body->pn_count;
+        }
+    }
     return body;
 }
 
@@ -1218,6 +1240,39 @@ PrependRestVar(JSContext *cx, JSTokenStream *ts, JSParseNode *body,
     ++body->pn_count;
     return body;
 }
+
+#if JS_HAS_DESTRUCTURING
+/*
+ * One destructuring parameter, possibly with a default for the whole of it:
+ * count the anonymous formal and return "pattern = arg" for the prologue.
+ */
+static JSParseNode *
+PatternParam(JSContext *cx, JSTokenStream *ts, JSFunction *fun,
+             JSParseNode *lhs, JSParseNode *defaultExpr, JSTreeContext *tc)
+{
+    JSParseNode *rhs;
+    jsint slot;
+
+    slot = fun->nargs;
+    if (!BumpFormalCount(cx, fun))
+        return NULL;
+    rhs = NewParseNode(cx, ts, PN_NAME, tc);
+    if (!rhs)
+        return NULL;
+    rhs->pn_type = TOK_NAME;
+    rhs->pn_op = JSOP_GETARG;
+    rhs->pn_atom = cx->runtime->atomState.emptyAtom;
+    rhs->pn_expr = NULL;
+    rhs->pn_slot = slot;
+    rhs->pn_attrs = 0;
+    if (defaultExpr) {
+        rhs = NewBinary(cx, TOK_COALESCE, JSOP_DEFVALUE, rhs, defaultExpr, tc);
+        if (!rhs)
+            return NULL;
+    }
+    return NewBinary(cx, TOK_ASSIGN, JSOP_NOP, lhs, rhs, tc);
+}
+#endif
 
 static JSParseNode *
 FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
@@ -1401,8 +1456,7 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
               case TOK_LB:
               case TOK_LC:
               {
-                JSParseNode *lhs, *rhs;
-                jsint slot;
+                JSParseNode *lhs;
 
                 /*
                  * A destructuring formal parameter turns into one or more
@@ -1435,32 +1489,18 @@ FunctionDef(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                  */
                 data.binder = BindArg;
 
-                /*
-                 * Adjust fun->nargs to count the single anonymous positional
-                 * parameter that is to be destructured.
-                 */
-                slot = fun->nargs;
-                if (!BumpFormalCount(cx, fun))
-                    return NULL;
+                {
+                    JSParseNode *defaultExpr = NULL;
 
-                /*
-                 * Synthesize a destructuring assignment from the single
-                 * anonymous positional parameter into the destructuring
-                 * left-hand-side expression and accumulate it in list.
-                 */
-                rhs = NewParseNode(cx, ts, PN_NAME, tc);
-                if (!rhs)
-                    return NULL;
-                rhs->pn_type = TOK_NAME;
-                rhs->pn_op = JSOP_GETARG;
-                rhs->pn_atom = cx->runtime->atomState.emptyAtom;
-                rhs->pn_expr = NULL;
-                rhs->pn_slot = slot;
-                rhs->pn_attrs = 0;
-
-                item = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, lhs, rhs, tc);
-                if (!item)
-                    return NULL;
+                    if (js_MatchToken(cx, ts, TOK_ASSIGN)) {
+                        defaultExpr = AssignExpr(cx, ts, tc);
+                        if (!defaultExpr)
+                            return NULL;
+                    }
+                    item = PatternParam(cx, ts, fun, lhs, defaultExpr, tc);
+                    if (!item)
+                        return NULL;
+                }
                 if (!list) {
                     list = NewParseNode(cx, ts, PN_LIST, tc);
                     if (!list)
@@ -1777,6 +1817,21 @@ ArrowParamId(JSParseNode *pn)
  * builds an anonymous function expression.  If the body refers to `this`,
  * the function is wrapped in "fn.bind(this)" to make `this` lexical.
  */
+static JSBool
+IsPattern(JSParseNode *pn)
+{
+    return pn->pn_type == TOK_RB || pn->pn_type == TOK_RC;
+}
+
+static JSBool
+ArrowParamOk(JSParseNode *pn)
+{
+    if (ArrowParamId(pn) || IsPattern(pn))
+        return JS_TRUE;
+    return pn->pn_type == TOK_ASSIGN && pn->pn_arity == PN_BINARY &&
+           pn->pn_op == JSOP_NOP && IsPattern(pn->pn_left);
+}
+
 static JSParseNode *
 ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
               JSParseNode *head)
@@ -1803,7 +1858,7 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         paramList = JS_TRUE;
         firstParam = head->pn_head->pn_next;
         for (pn2 = firstParam; pn2; pn2 = pn2->pn_next) {
-            if (!ArrowParamId(pn2))
+            if (!ArrowParamOk(pn2))
                 goto bad_head;
         }
     } else
@@ -1811,6 +1866,12 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     /* Validate the head (it is already a parsed expression). */
     switch (head->pn_type) {
       case TOK_NAME:
+        break;
+      case TOK_RB:
+      case TOK_RC:
+        /* "({a}) => ..." loses its parentheses in the parser. */
+        paramList = JS_TRUE;
+        firstParam = head;
         break;
       case TOK_LP:
         if (head->pn_kid != NULL)
@@ -1822,10 +1883,10 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             goto bad_head;
         if (pn2->pn_type == TOK_COMMA && pn2->pn_arity == PN_LIST) {
             for (pn3 = pn2->pn_head; pn3; pn3 = pn3->pn_next) {
-                if (!ArrowParamId(pn3))
+                if (!ArrowParamOk(pn3))
                     goto bad_head;
             }
-        } else if (!ArrowParamId(pn2)) {
+        } else if (!ArrowParamOk(pn2)) {
             goto bad_head;
         }
         break;
@@ -1870,9 +1931,40 @@ ArrowFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         JSParseNode *param = paramList ? firstParam
                              : isList ? head->pn_kid->pn_head : head->pn_kid;
 
+        if (paramList && firstParam == head)
+            isList = JS_FALSE;
+
         for (; param; param = isList ? param->pn_next : NULL) {
             JSParseNode *id = ArrowParamId(param);
             JSParseNode *guard;
+
+#if JS_HAS_DESTRUCTURING
+            if (!id) {
+                JSParseNode *lhs = param, *defaultExpr = NULL;
+
+                if (param->pn_type == TOK_ASSIGN) {
+                    lhs = param->pn_left;
+                    defaultExpr = param->pn_right;
+                }
+                data.op = JSOP_DEFVAR;
+                data.binder = BindDestructuringArg;
+                data.u.var.clasp = &js_FunctionClass;
+                data.u.var.getter = js_GetLocalVariable;
+                data.u.var.setter = js_SetLocalVariable;
+                data.u.var.attrs = JSPROP_PERMANENT;
+                if (!CheckDestructuring(cx, &data, lhs, NULL, &funtc))
+                    return NULL;
+                data.binder = BindArg;
+                data.u.arg.fun = fun;
+                guard = PatternParam(cx, ts, fun, lhs, defaultExpr, &funtc);
+                if (!guard ||
+                    (!guards && !(guards = NewCommaList(cx, ts, &funtc)))) {
+                    return NULL;
+                }
+                PN_APPEND(guards, guard);
+                continue;
+            }
+#endif
 
             if (param->pn_type == TOK_SPREAD) {
                 if (isList && param->pn_next)
@@ -3264,6 +3356,12 @@ CheckDestructuring(JSContext *cx, BindData *data,
                 pn = pn->pn_kid;
                 pn2 = NULL;
             }
+            if (pn->pn_type == TOK_ASSIGN) {
+                if (pn->pn_op != JSOP_NOP)
+                    goto no_var_name;
+                pn = pn->pn_left;
+                pn2 = NULL;
+            }
             if (!data) {
                 /* Skip parenthesization if not in a variable declaration. */
                 while (pn->pn_type == TOK_RP)
@@ -3298,6 +3396,7 @@ CheckDestructuring(JSContext *cx, BindData *data,
         }
     } else {
         JS_ASSERT(left->pn_type == TOK_RC);
+        left->pn_extra &= ~PNX_SHORTDEF;
         fpvd.numvars = left->pn_count;
         fpvd.maxstep = 0;
         rhs = NULL;
@@ -3314,6 +3413,11 @@ CheckDestructuring(JSContext *cx, BindData *data,
                 JS_ASSERT(lhs->pn_type == TOK_COLON);
                 pn = lhs->pn_right;
             }
+            if (pn->pn_type == TOK_ASSIGN) {
+                if (pn->pn_op != JSOP_NOP)
+                    goto no_var_name;
+                pn = pn->pn_left;
+            }
             if (!data) {
                 /* Skip parenthesization if not in a variable declaration. */
                 while (pn->pn_type == TOK_RP)
@@ -3321,7 +3425,7 @@ CheckDestructuring(JSContext *cx, BindData *data,
             }
 
             if (pn->pn_type == TOK_RB || pn->pn_type == TOK_RC) {
-                if (right) {
+                if (right && lhs->pn_right->pn_type != TOK_ASSIGN) {
                     rhs = FindPropertyValue(right, lhs->pn_left, &fpvd);
                     if (rhs && !data) {
                         while (rhs->pn_type == TOK_RP)
@@ -3627,6 +3731,35 @@ TokenIsLet(JSContext *cx, JSTokenStream *ts)
            chars[2] == (jschar) 't';
 }
 
+/*
+ * Scripts of web pages expect "const" to be block scoped. Chrome scripts rely
+ * on the old function-wide constant, so look at where the script came from.
+ */
+static JSBool
+IsWebScript(JSTokenStream *ts)
+{
+    const char *base;
+
+    if (!ts->principals || !ts->principals->codebase)
+        return JS_FALSE;
+    base = ts->principals->codebase;
+    return strncmp(base, "http:", 5) == 0 ||
+           strncmp(base, "https:", 6) == 0 ||
+           strncmp(base, "file:", 5) == 0;
+}
+
+static JSBool
+InNestedBlock(JSTreeContext *tc)
+{
+    JSStmtInfo *stmt;
+
+    for (stmt = tc->topStmt; stmt; stmt = stmt->down) {
+        if (STMT_MAYBE_SCOPE(stmt))
+            return JS_TRUE;
+    }
+    return JS_FALSE;
+}
+
 #endif /* JS_HAS_BLOCK_SCOPE */
 
 static JSParseNode *
@@ -3671,6 +3804,14 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
             tt = TOK_LET;
             CURRENT_TOKEN(ts).type = TOK_LET;
         }
+    }
+
+    /* A new binding in every run of the block, for closures made in loops. */
+    if (tt == TOK_VAR && CURRENT_TOKEN(ts).t_op == JSOP_DEFCONST &&
+        IsWebScript(ts) && InNestedBlock(tc)) {
+        tt = TOK_LET;
+        CURRENT_TOKEN(ts).type = TOK_LET;
+        CURRENT_TOKEN(ts).t_op = JSOP_NOP;
     }
 #endif
 
@@ -7182,6 +7323,22 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                     js_UngetToken(ts);
                     goto skip;
                 }
+            }
+            if (propIsName && tt == TOK_ASSIGN &&
+                CURRENT_TOKEN(ts).t_op == JSOP_NOP) {
+                JSParseNode *target, *value;
+
+                target = NewNameNode(cx, ts, tc, pn3->pn_atom);
+                if (!target)
+                    return NULL;
+                target->pn_op = JSOP_SETNAME;
+                value = AssignExpr(cx, ts, tc);
+                if (!value)
+                    return NULL;
+                value = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, target, value, tc);
+                pn2 = NewBinary(cx, TOK_COLON, JSOP_NOP, pn3, value, tc);
+                pn->pn_extra |= PNX_SHORTDEF;
+                goto skip;
             }
             if (tt != TOK_COLON) {
                 js_ReportCompileErrorNumber(cx, ts,

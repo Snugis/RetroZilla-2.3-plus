@@ -2727,6 +2727,38 @@ interrupt:
             sp--;
           END_CASE(JSOP_COALESCE)
 
+          BEGIN_CASE(JSOP_DEFVALUE)
+            if (!JSVAL_IS_VOID(FETCH_OPND(-1))) {
+                len = GET_JUMP_OFFSET(pc);
+                DO_NEXT_OP(len);
+            }
+            sp--;
+          END_CASE(JSOP_DEFVALUE)
+
+          BEGIN_CASE(JSOP_DEFVALUEX)
+            if (!JSVAL_IS_VOID(FETCH_OPND(-1))) {
+                len = GET_JUMPX_OFFSET(pc);
+                DO_NEXT_OP(len);
+            }
+            sp--;
+          END_CASE(JSOP_DEFVALUEX)
+
+          BEGIN_CASE(JSOP_FRESHBLOCK)
+            /* A null blockChain means the block was cloned for a closure. */
+            obj = fp->scopeChain;
+            if (!fp->blockChain &&
+                OBJ_GET_CLASS(cx, obj) == &js_BlockClass &&
+                JS_GetPrivate(cx, obj) == fp) {
+                SAVE_SP_AND_PC(fp);
+                obj2 = js_CloneBlockObject(cx, OBJ_GET_PROTO(cx, obj),
+                                           OBJ_GET_PARENT(cx, obj), fp);
+                ok = obj2 && js_PutBlockObject(cx, obj);
+                if (!ok)
+                    goto out;
+                fp->scopeChain = obj2;
+            }
+          END_CASE(JSOP_FRESHBLOCK)
+
           BEGIN_CASE(JSOP_COALESCEX)
             rval = FETCH_OPND(-1);
             if (!JSVAL_IS_NULL(rval) && !JSVAL_IS_VOID(rval)) {

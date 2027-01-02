@@ -20,14 +20,18 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * ES6 library methods on `Array`, `String`, `Number`, `Math`, `Date`
 * `let` (block scoping, contextual keyword), optional `catch` binding
 * template literals, arrow functions with lexical `this`, object literal shorthand
-  (`{a, b}` and `{f(x){...}}`), default parameter values
+  (`{a, b}` and `{f(x){...}}`), default parameter values, destructuring of parameters (also in
+  arrow functions) with defaults (`({a = 1, b: [c] = []} = {}) => ...`). A `toString()` of a
+  function mixing both prints the checks for plain defaults in the body
 * `??`, optional chaining (`a?.b`, `a?.[k]`, `f?.()`) and `for…of` over arrays, strings,
   array-likes (`NodeList`), `Map` / `Set` and other objects with an iterator; `const` in a loop
-  head is a binding of the loop. Closures made in a loop still share one `let` / `const` binding,
-  and leaving a `for…of` early does not call the iterator's `return()`
+  head is a binding of the loop. Each iteration of a `for (let …)` loop has its own binding, so
+  closures keep the value of their iteration. In scripts of web pages (`http`, `https`, `file`) a
+  `const` inside a nested block is scoped to that block, like `let`; the browser's own scripts keep
+  the old function-wide `const`. Assigning to a `const` is ignored, not a TypeError, and leaving a
+  `for…of` early does not call the iterator's `return()`
 * spread in array literals, calls, `new` and object literals, rest parameters and rest in array and
-  object destructuring. Defaults inside a destructuring pattern (`[a = 1]`, `{b = 2}`) are not
-  supported; `toString()` shows a rest parameter as a `var` taken from `arguments`
+  object destructuring; `toString()` shows a rest parameter as a `var` taken from `arguments`
 * `class` declarations and expressions with `extends` and `super`, static members, getters and
   setters, computed names, instance and static fields, subclasses of `Error`. Not as in the
   standard: `this` before `super()` is not a ReferenceError; a subclass of `Array` takes the

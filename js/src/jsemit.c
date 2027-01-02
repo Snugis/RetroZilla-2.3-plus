@@ -799,6 +799,7 @@ OptimizeSpanDeps(JSContext *cx, JSCodeGenerator *cg)
                       case JSOP_OR:           op = JSOP_ORX; break;
                       case JSOP_AND:          op = JSOP_ANDX; break;
                       case JSOP_COALESCE:     op = JSOP_COALESCEX; break;
+                      case JSOP_DEFVALUE:      op = JSOP_DEFVALUEX; break;
                       case JSOP_OPTPROP:      op = JSOP_OPTPROPX; break;
                       case JSOP_OPTELEM:      op = JSOP_OPTELEMX; break;
                       case JSOP_OPTCALL:      op = JSOP_OPTCALLX; break;
@@ -3280,6 +3281,8 @@ EmitDestructuringDecls(JSContext *cx, JSCodeGenerator *cg, JSOp prologOp,
             if (pn2->pn_type == TOK_COMMA)
                 continue;
             pn3 = (pn2->pn_type == TOK_SPREAD) ? pn2->pn_kid : pn2;
+            if (pn3->pn_type == TOK_ASSIGN)
+                pn3 = pn3->pn_left;
             emitter = (pn3->pn_type == TOK_NAME)
                       ? EmitDestructuringDecl
                       : EmitDestructuringDecls;
@@ -3290,6 +3293,8 @@ EmitDestructuringDecls(JSContext *cx, JSCodeGenerator *cg, JSOp prologOp,
         JS_ASSERT(pn->pn_type == TOK_RC);
         for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
             pn3 = (pn2->pn_type == TOK_SPREAD) ? pn2->pn_kid : pn2->pn_right;
+            if (pn3->pn_type == TOK_ASSIGN)
+                pn3 = pn3->pn_left;
             emitter = (pn3->pn_type == TOK_NAME)
                       ? EmitDestructuringDecl
                       : EmitDestructuringDecls;
@@ -3503,6 +3508,20 @@ EmitDestructuringOpsHelper(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
             JS_ASSERT(cg->stackDepth == stackDepth + 1);
         }
 
+        /* "pattern = value": use value if the property is undefined. */
+        if (pn3->pn_type == TOK_ASSIGN) {
+            ptrdiff_t jmp;
+
+            jmp = EmitJump(cx, cg, JSOP_DEFVALUE, 0);
+            if (jmp < 0 || !js_EmitTree(cx, cg, pn3->pn_right))
+                return JS_FALSE;
+            CHECK_AND_SET_JUMP_OFFSET_AT(cx, cg, jmp);
+
+            /* The decompiler keeps one more slot here than runtime does. */
+            cg->maxStackDepth++;
+            pn3 = pn3->pn_left;
+        }
+
         /* Nullary comma node makes a hole in the array destructurer. */
         if (pn3->pn_type == TOK_COMMA && pn3->pn_arity == PN_NULLARY) {
             JS_ASSERT(pn->pn_type == TOK_RB);
@@ -3615,6 +3634,18 @@ EmitGroupAssignment(JSContext *cx, JSCodeGenerator *cg, JSOp declOp,
  * we set *pop to JSOP_NOP so callers can veto emitting pn followed by a pop.
  */
 static JSBool
+HasPatternDefault(JSParseNode *pn)
+{
+    JSParseNode *pn2;
+
+    for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
+        if (pn2->pn_type == TOK_ASSIGN)
+            return JS_TRUE;
+    }
+    return JS_FALSE;
+}
+
+static JSBool
 MaybeEmitGroupAssignment(JSContext *cx, JSCodeGenerator *cg, JSOp declOp,
                          JSParseNode *pn, JSOp *pop)
 {
@@ -3626,6 +3657,7 @@ MaybeEmitGroupAssignment(JSContext *cx, JSCodeGenerator *cg, JSOp declOp,
     rhs = pn->pn_right;
     if (lhs->pn_type == TOK_RB && rhs->pn_type == TOK_RB &&
         !((lhs->pn_extra | rhs->pn_extra) & PNX_SPREAD) &&
+        !HasPatternDefault(lhs) &&
         lhs->pn_count <= rhs->pn_count &&
         (rhs->pn_count == 0 ||
          rhs->pn_head->pn_type != TOK_DEFSHARP)) {
@@ -4016,6 +4048,7 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
     JSBool ok, useful, wantval;
     JSStmtInfo *stmt, stmtInfo;
     ptrdiff_t top, off, tmp, beq, jmp;
+    ptrdiff_t fresh;
     JSParseNode *pn2, *pn3;
     JSAtom *atom;
     JSAtomListElement *ale;
@@ -4670,6 +4703,16 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
         if (!js_EmitTree(cx, cg, pn->pn_right))
             return JS_FALSE;
 
+        /* "for (let ...": a binding per iteration, also after "continue". */
+        fresh = -1;
+        pn3 = (pn2->pn_type == TOK_IN) ? pn2->pn_left : pn2->pn_kid1;
+        if (pn3 && pn3->pn_type == TOK_LET) {
+            fresh = CG_OFFSET(cg);
+            if (js_Emit1(cx, cg, JSOP_FRESHBLOCK) < 0)
+                return JS_FALSE;
+        }
+        pn3 = (pn2->pn_type == TOK_IN) ? NULL : pn2->pn_kid3;
+
         if (pn2->pn_type != TOK_IN) {
             /* Set the second note offset so we can find the update part. */
             JS_ASSERT(noteIndex != -1);
@@ -4714,6 +4757,13 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
                                      CG_OFFSET(cg) - top)) {
                 return JS_FALSE;
             }
+        }
+
+        if (fresh >= 0) {
+            stmt = &stmtInfo;
+            do {
+                stmt->update = fresh;
+            } while ((stmt = stmt->down) != NULL && stmt->type == STMT_LABEL);
         }
 
         /* Emit the loop-closing jump and fixup all jump offsets. */
@@ -5688,7 +5738,8 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
       case TOK_COALESCE:
         if (!js_EmitTree(cx, cg, pn->pn_left))
             return JS_FALSE;
-        jmp = EmitJump(cx, cg, JSOP_COALESCE, 0);
+        jmp = EmitJump(cx, cg, (pn->pn_op == JSOP_DEFVALUE)
+                               ? JSOP_DEFVALUE : JSOP_COALESCE, 0);
         if (jmp < 0)
             return JS_FALSE;
         if (!js_EmitTree(cx, cg, pn->pn_right))
@@ -6337,6 +6388,11 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
         break;
 
       case TOK_RC:
+        if (pn->pn_extra & PNX_SHORTDEF) {
+            js_ReportCompileErrorNumber(cx, pn, JSREPORT_PN | JSREPORT_ERROR,
+                                        JSMSG_BAD_PROP_ID);
+            return JS_FALSE;
+        }
         /*
          * Emit code for {p:a, '%q':b, 2:c} of the form:
          *   t = new Object; t.p = a; t['%q'] = b; t[2] = c; t;

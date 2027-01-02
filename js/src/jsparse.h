@@ -345,6 +345,7 @@ struct JSParseNode {
 /* PN_LIST pn_extra flags. */
 #define PNX_SUPER       0x200           /* call passes the current this */
 #define PNX_SUPERCTOR   0x400           /* call is super(...) */
+#define PNX_SHORTDEF    0x800           /* "{a = 1}": only valid as a pattern */
 /* JSTokenStream.classKind */
 #define CLASSCODE_METHOD    1
 #define CLASSCODE_STATIC    2

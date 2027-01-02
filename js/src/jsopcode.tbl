@@ -535,3 +535,12 @@ OPDEF(JSOP_SUPERSET,     241,"superset",     NULL,   1,  3,  1,  3,  JOF_BYTE)
 OPDEF(JSOP_ASYNC,        242,"async",        NULL,   1,  0,  0,  0,  JOF_BYTE)
 OPDEF(JSOP_AWAIT,        243,"await",        NULL,   1,  1,  1, 15,  JOF_BYTE)
 OPDEF(JSOP_ASYNCRETURN,  244,"asyncreturn",  NULL,   1,  1,  1, 19,  JOF_BYTE)
+
+/*
+ * DEFAULT keeps a value that is not undefined and jumps over the default
+ * expression.  FRESHBLOCK gives the next iteration of a "for (let" loop its
+ * own binding, if a closure captured the current one.
+ */
+OPDEF(JSOP_DEFVALUE,      245,"defvalue",     NULL,   3,  1,  0,  4,  JOF_JUMP|JOF_DETECTING)
+OPDEF(JSOP_DEFVALUEX,     246,"defvaluex",    NULL,   5,  1,  0,  4,  JOF_JUMPX|JOF_DETECTING)
+OPDEF(JSOP_FRESHBLOCK,   247,"freshblock",   NULL,   1,  0,  0,  0,  JOF_BYTE)
