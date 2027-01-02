@@ -1,0 +1,11 @@
+libwebp 1.6.0 (BSD licence, see COPYING and PATENTS), decoding half only.
+Source: https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
+sha256 e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+Only the scalar C code is kept (no SSE/NEON/MIPS files, no threads).
+
+Local changes, all for MSVC 6 (the files are compiled as C++, see ../Makefile.in):
+ - src/webp/types.h: __int64 instead of "long long", uintptr_t typedef
+ - "ull" number suffixes written as "ui64"
+ - src/utils/endian_inl_utils.h: no _byteswap_* before _MSC_VER 1300
+ - src/dsp/lossless.c: COLOR_INDEX_INVERSE takes the function name instead of
+   pasting "32b"/"8b", and no empty macro argument

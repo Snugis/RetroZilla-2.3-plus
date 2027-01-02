@@ -214,7 +214,7 @@ static nsresult NewImageChannel(nsIChannel **aResult,
   newHttpChannel = do_QueryInterface(*aResult);
   if (newHttpChannel) {
     newHttpChannel->SetRequestHeader(NS_LITERAL_CSTRING("Accept"),
-                                     NS_LITERAL_CSTRING("image/png,*/*;q=0.5"),
+                                     NS_LITERAL_CSTRING("image/webp,image/png,*/*;q=0.5"),
                                      PR_FALSE);
 
     nsCOMPtr<nsIHttpChannelInternal> httpChannelInternal = do_QueryInterface(newHttpChannel);
@@ -748,6 +748,13 @@ nsresult imgLoader::GetMimeTypeFromContent(const char* aContents, PRUint32 aLeng
   /* Is it a GIF? */
   if (aLength >= 4 && !nsCRT::strncmp(aContents, "GIF8", 4))  {
     aContentType.AssignLiteral("image/gif");
+  }
+
+  /* or WebP: a RIFF file of type WEBP */
+  else if (aLength >= 12 && !memcmp(aContents, "RIFF", 4) &&
+           !memcmp(aContents + 8, "WEBP", 4))
+  {
+    aContentType.AssignLiteral("image/webp");
   }
 
   /* or a PNG? */

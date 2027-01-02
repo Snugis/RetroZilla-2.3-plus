@@ -81,6 +81,11 @@
 #include "nsJPEGDecoder.h"
 #endif
 
+#ifdef IMG_BUILD_DECODER_webp
+// webp
+#include "nsWebPDecoder.h"
+#endif
+
 #ifdef IMG_BUILD_DECODER_xbm
 // xbm
 #include "nsXBMDecoder.h"
@@ -134,6 +139,11 @@ NS_GENERIC_FACTORY_CONSTRUCTOR(nsPNGDecoder)
 NS_GENERIC_FACTORY_CONSTRUCTOR(nsPNGEncoder)
 #endif
 
+#ifdef IMG_BUILD_DECODER_webp
+// webp
+NS_GENERIC_FACTORY_CONSTRUCTOR(nsWebPDecoder)
+#endif
+
 #ifdef IMG_BUILD_DECODER_xbm
 // xbm
 NS_GENERIC_FACTORY_CONSTRUCTOR(nsXBMDecoder)
@@ -156,6 +166,9 @@ static const char* gImageMimeTypes[] = {
 #ifdef IMG_BUILD_DECODER_png
   "image/png",
   "image/x-png",
+#endif
+#ifdef IMG_BUILD_DECODER_webp
+  "image/webp",
 #endif
 #ifdef IMG_BUILD_DECODER_xbm
   "image/x-xbitmap",
@@ -288,6 +301,14 @@ static const nsModuleComponentInfo components[] =
     NS_PNGENCODER_CID,
     "@mozilla.org/image/encoder;2?type=image/png",
     nsPNGEncoderConstructor, },
+#endif
+
+#ifdef IMG_BUILD_DECODER_webp
+  // webp
+  { "WebP Decoder",
+    NS_WEBPDECODER_CID,
+    "@mozilla.org/image/decoder;2?type=image/webp",
+    nsWebPDecoderConstructor, },
 #endif
 
 #ifdef IMG_BUILD_DECODER_xbm

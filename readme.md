@@ -149,6 +149,10 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
   `width`, `height`, their `min-` / `max-` forms and `left` / `right` / `top` / `bottom` of blocks
   and flex items; not yet in margins, paddings, tables or font sizes, where such a declaration is
   still dropped
+* WebP images (lossy, lossless, transparency), decoded by the bundled libwebp 1.6.0 (BSD
+  licence, `modules/libpr0n/decoders/webp/libwebp`). Image requests now send `Accept: image/webp`.
+  Of an animated WebP only the first frame is shown, and an image appears once it has been
+  downloaded completely
 
 ## Test results
 
@@ -160,5 +164,5 @@ SHA-256 of the zip: `6DC1B81838272E64EE92FD6C8BEC05B791C13F2E32EC23AB1C4E78DF47B
 * local test pages (es6-test 92, promise-fetch-test 27, media queries 45, acid3fix-test 43,
   flexbox 22, flex-wrap 13,
   flex-basis 8, image max-width 7, window-shims-test 21, custom properties 18 + 8 + 32, calc 14 + 16, rem-test 12, selectors-api,
-  dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146): all passing
+  dom-api, border-radius, es6-shims 27, css-modern 58, flex-spec 43, es-ops 146, webp 29): all passing
 

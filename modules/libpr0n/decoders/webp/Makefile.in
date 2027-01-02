@@ -1,0 +1,62 @@
+# WebP image decoder: nsWebPDecoder and the decoding half of libwebp.
+
+DEPTH		= ../../../..
+topsrcdir	= @top_srcdir@
+srcdir		= @srcdir@
+VPATH		= @srcdir@ @srcdir@/libwebp/src/dec @srcdir@/libwebp/src/demux @srcdir@/libwebp/src/dsp @srcdir@/libwebp/src/utils
+
+include $(DEPTH)/config/autoconf.mk
+
+MODULE		= imgwebp
+LIBRARY_NAME	= imgwebp_s
+FORCE_STATIC_LIB = 1
+MODULE_NAME	= nsWebPDecoderModule
+LIBXUL_LIBRARY = 1
+
+REQUIRES	= xpcom \
+		  string \
+		  gfx \
+		  imglib2 \
+		  $(NULL)
+
+CPPSRCS		= nsWebPDecoder.cpp
+
+CSRCS		= \
+		alpha_dec.c \
+		buffer_dec.c \
+		frame_dec.c \
+		idec_dec.c \
+		io_dec.c \
+		quant_dec.c \
+		tree_dec.c \
+		vp8_dec.c \
+		vp8l_dec.c \
+		webp_dec.c \
+		demux.c \
+		alpha_processing.c \
+		cpu.c \
+		dec.c \
+		dec_clip_tables.c \
+		filters.c \
+		lossless.c \
+		rescaler.c \
+		upsampling.c \
+		yuv.c \
+		bit_reader_utils.c \
+		color_cache_utils.c \
+		filters_utils.c \
+		huffman_utils.c \
+		palette.c \
+		quant_levels_dec_utils.c \
+		rescaler_utils.c \
+		random_utils.c \
+		thread_utils.c \
+		utils.c \
+		$(NULL)
+
+LOCAL_INCLUDES	= -I$(srcdir)/libwebp
+
+include $(topsrcdir)/config/rules.mk
+
+# libwebp is C99; MSVC 6 only accepts its mixed declarations and code as C++.
+CFLAGS		+= -TP
